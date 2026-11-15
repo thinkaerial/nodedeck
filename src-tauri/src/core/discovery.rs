@@ -64,6 +64,15 @@ fn vendor_for_mac(mac: &str) -> Option<&'static str> {
         .map(|(_, vendor)| *vendor)
 }
 
+/// macOS `arp -a` drops leading zeros from each octet ("d4:43:e:66:39:4f");
+/// pad them back so vendor prefix matching works.
+fn normalize_mac(mac: &str) -> String {
+    mac.split(':')
+        .map(|o| format!("{:0>2}", o))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 async fn read_arp_table() -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(output) = Command::new("arp").arg("-a").output().await else {
@@ -78,7 +87,7 @@ async fn read_arp_table() -> HashMap<String, String> {
                 let rest = &line[at_pos + 4..];
                 if let Some(mac) = rest.split_whitespace().next() {
                     if mac.contains(':') {
-                        map.insert(ip, mac.to_string());
+                        map.insert(ip, normalize_mac(mac));
                     }
                 }
             }
@@ -118,6 +127,13 @@ pub async fn scan(cidr: &str) -> Result<Vec<DiscoveredDevice>> {
     log::info!("discovery::scan complete: {reachable_count}/{} hosts reachable", probes.len());
 
     let arp = read_arp_table().await;
+    if arp.is_empty() && reachable_count > 0 {
+        bail!(
+            "Hosts answered but the ARP table is unreadable — macOS is blocking this app's \
+             local network access. Allow NodeDeck in System Settings → Privacy & Security → \
+             Local Network, then scan again."
+        );
+    }
 
     // A resolved MAC is required, not just optional metadata: some networks
     // (this one included — campus/managed networks with a security
@@ -152,7 +168,7 @@ async fn tcp_probe(ip: Ipv4Addr, port: u16) -> bool {
     let addr = SocketAddr::from((ip, port));
     // A refused connection (fast RST) still proves the host is up and
     // answering on the wire — only a real timeout means "no response".
-    tokio::time::timeout(Duration::from_millis(350), TcpStream::connect(addr))
+    tokio::time::timeout(Duration::from_millis(800), TcpStream::connect(addr))
         .await
         .is_ok()
 }
