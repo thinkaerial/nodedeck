@@ -7,7 +7,6 @@ import {
   ListTree,
   ScrollText,
   Usb,
-  Share2,
   Edit3,
   RefreshCw,
   Power,
@@ -23,6 +22,9 @@ import { StatusDot, statusLabel } from "../ui/StatusDot";
 import { Button } from "../ui/Button";
 import { cn } from "../../lib/cn";
 import { testConnection, execCommand } from "../../ipc/ssh";
+import { AddDeviceModal } from "../devices/AddDeviceModal";
+import { ConfirmModal } from "../ui/ConfirmModal";
+import { disposeDeviceTerminals } from "../../state/terminalSessions";
 
 const TABS = [
   { to: "", label: "Overview", icon: Activity, end: true },
@@ -57,7 +59,7 @@ function RebootConfirmModal({
           </button>
         </div>
         <p className="mb-3 text-[12px] text-text-secondary">
-          This runs <code className="rounded bg-bg-surface-2 px-1">sudo reboot</code> over SSH. The device will
+          This runs <code className="rounded bg-bg-surface-2 px-1">sudo -n reboot</code> over SSH. The device will
           drop offline until it comes back up. Type <strong>{alias}</strong> to confirm.
         </p>
         <input
@@ -80,11 +82,15 @@ function RebootConfirmModal({
 
 export function DeviceLayout() {
   const { deviceId } = useParams();
+  // Keyed so nothing (stats, output, dialogs) carries over between devices.
+  return <DeviceView key={deviceId} deviceId={deviceId} />;
+}
+
+function DeviceView({ deviceId }: { deviceId: string | undefined }) {
   const navigate = useNavigate();
   const allDevices = useAllDevices();
   const device = allDevices.find((d) => d.id === deviceId);
   const realDevice = useRealDevicesStore((s) => s.devices.find((d) => d.id === deviceId));
-  const updateDevice = useRealDevicesStore((s) => s.updateDevice);
   const setStatus = useRealDevicesStore((s) => s.setStatus);
   const removeDevice = useRealDevicesStore((s) => s.removeDevice);
 
@@ -92,7 +98,7 @@ export function DeviceLayout() {
   const [showReboot, setShowReboot] = useState(false);
   const [rebooting, setRebooting] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [aliasInput, setAliasInput] = useState(device?.alias ?? "");
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   if (!device) return <Navigate to="/devices" replace />;
@@ -125,7 +131,12 @@ export function DeviceLayout() {
     setShowReboot(false);
     setRebooting(true);
     try {
-      await execCommand(realDevice.connection, "sudo reboot");
+      const result = await execCommand(realDevice.connection, "sudo -n reboot");
+      // -1: the connection dropped before an exit status, as a reboot does.
+      if (result.exit_code !== 0 && result.exit_code !== -1) {
+        showToast(`Reboot failed: ${result.stderr.trim() || `exit code ${result.exit_code}`}`);
+        return;
+      }
       setStatus(realDevice.id, "offline");
       showToast("Reboot command sent");
     } catch (e) {
@@ -135,11 +146,15 @@ export function DeviceLayout() {
     }
   }
 
-  function handleSaveAlias() {
-    if (realDevice && aliasInput.trim()) {
-      updateDevice(realDevice.id, { alias: aliasInput.trim() });
+  async function handleRemove() {
+    if (!realDevice) return;
+    try {
+      await removeDevice(realDevice.id);
+    } catch {
+      return; // the store shows the error
     }
-    setEditing(false);
+    disposeDeviceTerminals(realDevice.id);
+    navigate("/devices");
   }
 
   return (
@@ -157,18 +172,7 @@ export function DeviceLayout() {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                {editing ? (
-                  <input
-                    autoFocus
-                    value={aliasInput}
-                    onChange={(e) => setAliasInput(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && handleSaveAlias()}
-                    onBlur={handleSaveAlias}
-                    className="rounded border border-accent bg-bg-base px-1.5 py-0.5 text-[15px] font-semibold text-text-primary outline-none"
-                  />
-                ) : (
-                  <h1 className="text-[15px] font-semibold text-text-primary">{device.alias}</h1>
-                )}
+                <h1 className="text-[15px] font-semibold text-text-primary">{device.alias}</h1>
                 <StatusDot status={device.status} />
                 <span className="text-[11px] text-text-tertiary">{statusLabel(device.status)}</span>
               </div>
@@ -191,9 +195,6 @@ export function DeviceLayout() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            <Button size="sm" variant="secondary" icon={<Share2 size={13} />} onClick={() => navigate("/shares")}>
-              Share
-            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -209,7 +210,7 @@ export function DeviceLayout() {
               variant="ghost"
               icon={<Edit3 size={13} />}
               disabled={!isReal}
-              title={isReal ? "Rename this device" : "Demo device — editing disabled"}
+              title={isReal ? "Edit name, connection, group and tags" : "Demo device — editing disabled"}
               onClick={() => setEditing(true)}
             >
               Edit
@@ -229,7 +230,7 @@ export function DeviceLayout() {
               variant="ghost"
               icon={rebooting ? <Loader2 size={13} className="animate-spin" /> : <Power size={13} />}
               disabled={!isReal || rebooting}
-              title={isReal ? "Reboot over SSH (sudo reboot)" : "Demo device — no real device to reboot"}
+              title={isReal ? "Reboot over SSH (sudo -n reboot)" : "Demo device — no real device to reboot"}
               onClick={() => setShowReboot(true)}
             >
               Reboot
@@ -240,12 +241,7 @@ export function DeviceLayout() {
               icon={<Trash2 size={13} />}
               disabled={!isReal}
               title={isReal ? "Remove this device from NodeDeck" : "Demo device — cannot be removed"}
-              onClick={() => {
-                if (realDevice) {
-                  removeDevice(realDevice.id);
-                  navigate("/devices");
-                }
-              }}
+              onClick={() => setConfirmingRemove(true)}
             >
               Remove
             </Button>
@@ -280,6 +276,17 @@ export function DeviceLayout() {
 
       {showReboot && (
         <RebootConfirmModal alias={device.alias} onClose={() => setShowReboot(false)} onConfirm={handleReboot} />
+      )}
+      {editing && realDevice && <AddDeviceModal device={realDevice} onClose={() => setEditing(false)} />}
+      {confirmingRemove && (
+        <ConfirmModal
+          title={`Remove ${device.alias}?`}
+          confirmLabel="Remove"
+          onClose={() => setConfirmingRemove(false)}
+          onConfirm={handleRemove}
+        >
+          This deletes the device and its saved credentials from NodeDeck. The device itself is not touched.
+        </ConfirmModal>
       )}
     </div>
   );

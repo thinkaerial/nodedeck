@@ -52,3 +52,5 @@ export function onTaskUpdate(
     cb(event.payload.task_id, event.payload.run_id, event.payload.status);
   });
 }
+
+export const deleteTask = (taskId: string): Promise<void> => invoke("task_delete", { taskId });

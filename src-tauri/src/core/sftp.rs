@@ -25,18 +25,18 @@ async fn open_sftp(pool: &SshPool, params: &ConnectionParams) -> Result<SftpSess
 pub async fn list_dir(pool: &SshPool, params: &ConnectionParams, path: &str) -> Result<Vec<SftpEntry>> {
     let sftp = open_sftp(pool, params).await?;
 
-    let entries = sftp
-        .read_dir(path)
-        .await?
-        .map(|entry| {
-            let meta = entry.metadata();
-            SftpEntry {
-                name: entry.file_name(),
-                is_dir: meta.is_dir(),
-                size: meta.size,
+    let mut entries = Vec::new();
+    for entry in sftp.read_dir(path).await? {
+        let name = entry.file_name();
+        let mut meta = entry.metadata();
+        // Follow symlinks so a linked folder opens as a folder.
+        if entry.file_type().is_symlink() {
+            if let Ok(target) = sftp.metadata(format!("{}/{name}", path.trim_end_matches('/'))).await {
+                meta = target;
             }
-        })
-        .collect();
+        }
+        entries.push(SftpEntry { name, is_dir: meta.is_dir(), size: meta.size });
+    }
 
     sftp.close().await.ok();
     Ok(entries)
@@ -72,8 +72,8 @@ pub async fn upload_file(
         sent += n as u64;
         on_progress(sent, total);
     }
-    remote.flush().await.ok();
-    remote.shutdown().await.ok();
+    remote.flush().await?;
+    remote.shutdown().await?;
     sftp.close().await.ok();
     Ok(())
 }
@@ -92,20 +92,33 @@ pub async fn download_file(
     let metadata = sftp.metadata(remote_path).await?;
     let total = metadata.size.unwrap_or(0);
     let mut remote = sftp.open(remote_path).await?;
-    let mut local = tokio::fs::File::create(local_path).await?;
 
-    let mut buf = vec![0u8; COPY_CHUNK];
-    let mut received = 0u64;
-    loop {
-        let n = remote.read(&mut buf).await?;
-        if n == 0 {
-            break;
+    // Write beside the target and rename when complete, so a failed or
+    // interrupted transfer never truncates an existing file.
+    let partial = format!("{local_path}.nodedeck-part");
+    let copied: Result<()> = async {
+        let mut local = tokio::fs::File::create(&partial).await?;
+        let mut buf = vec![0u8; COPY_CHUNK];
+        let mut received = 0u64;
+        loop {
+            let n = remote.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            local.write_all(&buf[..n]).await?;
+            received += n as u64;
+            on_progress(received, total);
         }
-        local.write_all(&buf[..n]).await?;
-        received += n as u64;
-        on_progress(received, total);
+        local.flush().await?;
+        Ok(())
     }
-    local.flush().await.ok();
+    .await;
     sftp.close().await.ok();
+
+    if let Err(e) = copied {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(e);
+    }
+    tokio::fs::rename(&partial, local_path).await?;
     Ok(())
 }

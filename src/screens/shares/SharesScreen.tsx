@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Plus, Copy, Ban, Lock, Loader2, X } from "lucide-react";
+import { Plus, Copy, Ban, Lock, Loader2, X, Trash2, RefreshCw } from "lucide-react";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { PasswordInput } from "../../components/ui/PasswordInput";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ConfirmModal } from "../../components/ui/ConfirmModal";
 import * as sharing from "../../ipc/sharing";
 import type { ShareRecord } from "../../ipc/sharing";
 
@@ -60,7 +61,7 @@ function CreateShareModal({ onClose, onCreated }: { onClose: () => void; onCreat
             <input
               value={sourcePath}
               onChange={(e) => setSourcePath(e.target.value)}
-              placeholder="/Users/you/Documents/flight_log.bin"
+              placeholder="~/Documents/flight_log.bin"
               className="w-full rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 font-mono text-[12px] text-text-primary outline-none focus:border-accent"
             />
           </label>
@@ -124,22 +125,31 @@ function CreateShareModal({ onClose, onCreated }: { onClose: () => void; onCreat
 
 export function SharesScreen() {
   const [shares, setShares] = useState<ShareRecord[]>([]);
-  const [baseUrl, setBaseUrl] = useState<string | null>(null);
+  // undefined while resolving, null when there is no LAN address.
+  const [baseUrl, setBaseUrl] = useState<string | null | undefined>(undefined);
+  const [error, setError] = useState("");
+  const [deleting, setDeleting] = useState<ShareRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
 
   function refresh() {
-    setLoading(true);
+    setError("");
     sharing
       .listShares()
       .then(setShares)
+      .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
+    sharing
+      .lanBaseUrl()
+      .then(setBaseUrl)
+      .catch(() => setBaseUrl(null));
   }
 
-  useEffect(() => {
-    refresh();
-    sharing.lanBaseUrl().then(setBaseUrl);
-  }, []);
+  useEffect(refresh, []);
+
+  function act(action: Promise<void>) {
+    action.then(refresh).catch((e) => setError(String(e)));
+  }
 
   const now = Date.now() / 1000;
 
@@ -147,9 +157,14 @@ export function SharesScreen() {
     <div className="mx-auto max-w-4xl space-y-4 p-4">
       <div className="flex items-center justify-between">
         <h1 className="text-[14px] font-semibold">Public shares</h1>
-        <Button variant="primary" size="sm" icon={<Plus size={13} />} onClick={() => setShowCreate(true)}>
-          Create share
-        </Button>
+        <div className="flex gap-1.5">
+          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={refresh}>
+            Refresh
+          </Button>
+          <Button variant="primary" size="sm" icon={<Plus size={13} />} onClick={() => setShowCreate(true)}>
+            Create share
+          </Button>
+        </div>
       </div>
 
       <div className="rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-[11px] text-status-warning">
@@ -157,6 +172,8 @@ export function SharesScreen() {
         the source file. Access from <em>outside</em> your LAN needs a tunnel/relay service, which isn't
         set up yet — that's an infrastructure/cost decision, not just code (see spec section 7).
       </div>
+
+      {error && <div className="text-[12px] text-status-error">{error}</div>}
 
       <Card>
         <CardHeader
@@ -192,7 +209,7 @@ export function SharesScreen() {
                   </div>
                   <div className="mt-2 flex items-center gap-2">
                     <code className="flex-1 truncate rounded bg-bg-surface-2 px-2 py-1 font-mono text-[11px] text-text-secondary">
-                      {url ?? "resolving LAN address…"}
+                      {url ?? (baseUrl === undefined ? "resolving LAN address…" : "No LAN address — connect to a network and refresh")}
                     </code>
                     <Button
                       size="sm"
@@ -206,10 +223,11 @@ export function SharesScreen() {
                       variant="danger"
                       icon={<Ban size={12} />}
                       disabled={s.revoked}
-                      onClick={() => sharing.revokeShare(s.id).then(refresh)}
+                      onClick={() => act(sharing.revokeShare(s.id))}
                     >
                       Revoke
                     </Button>
+                    <Button size="sm" variant="ghost" icon={<Trash2 size={12} />} title="Delete share" onClick={() => setDeleting(s)} />
                   </div>
                   <div className="mt-2 flex gap-4 text-[11px] text-text-tertiary">
                     <span>
@@ -227,6 +245,16 @@ export function SharesScreen() {
 
       {showCreate && (
         <CreateShareModal onClose={() => setShowCreate(false)} onCreated={refresh} />
+      )}
+      {deleting && (
+        <ConfirmModal
+          title={`Delete share of ${deleting.file_name}?`}
+          confirmLabel="Delete"
+          onClose={() => setDeleting(null)}
+          onConfirm={() => act(sharing.deleteShare(deleting.id))}
+        >
+          The link stops working and is removed from this list. The file itself is not touched.
+        </ConfirmModal>
       )}
     </div>
   );

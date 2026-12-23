@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Fingerprint, Lock, Loader2, ShieldCheck, ArrowLeft } from "lucide-react";
 import * as auth from "../../ipc/auth";
 import { useSessionStore } from "../../state/session";
+import { endSession } from "../../lib/endSession";
 import { useIdleLock } from "../../lib/useIdleLock";
 import { Button } from "../ui/Button";
 import { PasswordInput } from "../ui/PasswordInput";
@@ -16,7 +17,7 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-function CreateAccountForm({ onCreated, onBack }: { onCreated: () => void; onBack?: () => void }) {
+function CreateAccountForm({ onCreated, onBack }: { onCreated: (username: string) => void; onBack?: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -30,8 +31,14 @@ function CreateAccountForm({ onCreated, onBack }: { onCreated: () => void; onBac
     if (password !== confirm) return setError("Passwords don't match");
     setBusy(true);
     try {
+      // Check first: a rejected username must not sign the locked account out.
+      if ((await auth.listUsernames()).includes(username.trim())) {
+        return setError(`An account named "${username.trim()}" already exists`);
+      }
+      // Creating a second account signs out the one that was locked.
+      if (useSessionStore.getState().user) await endSession();
       await auth.createAccount(username.trim(), password);
-      onCreated();
+      onCreated(username.trim());
     } catch (e) {
       setError(String(e));
     } finally {
@@ -78,7 +85,7 @@ function CreateAccountForm({ onCreated, onBack }: { onCreated: () => void; onBac
   );
 }
 
-function UnlockForm({ onUnlocked, onAddAccount }: { onUnlocked: () => void; onAddAccount: () => void }) {
+function UnlockForm({ onUnlocked, onAddAccount }: { onUnlocked: (username: string) => void; onAddAccount: () => void }) {
   const [usernames, setUsernames] = useState<string[]>([]);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -89,17 +96,25 @@ function UnlockForm({ onUnlocked, onAddAccount }: { onUnlocked: () => void; onAd
   useEffect(() => {
     auth.listUsernames().then((names) => {
       setUsernames(names);
-      if (names.length > 0) setUsername(names[0]);
+      const previous = useSessionStore.getState().user;
+      if (names.length > 0) setUsername(previous && names.includes(previous) ? previous : names[0]);
     }).catch(() => {});
     auth.biometricAvailable().then(setBioAvailable).catch(() => setBioAvailable(false));
   }, []);
+
+  /** Unlocking as someone else must not inherit the locked account's sessions. */
+  async function leaveOtherAccount() {
+    const previous = useSessionStore.getState().user;
+    if (previous && previous !== username) await endSession();
+  }
 
   async function submitPassword() {
     setError("");
     setBusy(true);
     try {
+      await leaveOtherAccount();
       const ok = await auth.verifyPassword(username, password);
-      if (ok) onUnlocked();
+      if (ok) onUnlocked(username);
       else setError("Incorrect password");
     } catch (e) {
       setError(String(e));
@@ -112,8 +127,9 @@ function UnlockForm({ onUnlocked, onAddAccount }: { onUnlocked: () => void; onAd
     setError("");
     setBusy(true);
     try {
+      await leaveOtherAccount();
       const ok = await auth.biometricUnlock(username, `unlock NodeDeck as ${username}`);
-      if (ok) onUnlocked();
+      if (ok) onUnlocked(username);
       else setError("Touch ID failed — use your password");
     } catch (e) {
       setError(String(e));
@@ -178,7 +194,8 @@ function UnlockForm({ onUnlocked, onAddAccount }: { onUnlocked: () => void; onAd
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const unlocked = useSessionStore((s) => s.unlocked);
-  const setUnlocked = useSessionStore((s) => s.setUnlocked);
+  const user = useSessionStore((s) => s.user);
+  const signIn = useSessionStore((s) => s.signIn);
   const [accountExists, setAccountExists] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"unlock" | "create">("unlock");
 
@@ -188,34 +205,46 @@ export function AuthGate({ children }: { children: ReactNode }) {
     auth.accountExists().then(setAccountExists).catch(() => setAccountExists(false));
   }, [unlocked]);
 
-  if (accountExists === null) {
-    return (
-      <Shell>
-        <div className="flex items-center justify-center gap-2 text-[12px] text-text-tertiary">
-          <Loader2 size={14} className="animate-spin" /> Loading…
-        </div>
-      </Shell>
-    );
+  function handleSignedIn(username: string) {
+    setMode("unlock");
+    setAccountExists(true);
+    signIn(username);
   }
 
-  if (!accountExists || (!unlocked && mode === "create")) {
-    return (
-      <Shell>
-        <CreateAccountForm
-          onCreated={() => setUnlocked(true)}
-          onBack={accountExists ? () => setMode("unlock") : undefined}
-        />
-      </Shell>
-    );
-  }
-
+  let gate: ReactNode = null;
   if (!unlocked) {
-    return (
-      <Shell>
-        <UnlockForm onUnlocked={() => setUnlocked(true)} onAddAccount={() => setMode("create")} />
-      </Shell>
-    );
+    if (accountExists === null) {
+      gate = (
+        <Shell>
+          <div className="flex items-center justify-center gap-2 text-[12px] text-text-tertiary">
+            <Loader2 size={14} className="animate-spin" /> Loading…
+          </div>
+        </Shell>
+      );
+    } else if (!accountExists || mode === "create") {
+      gate = (
+        <Shell>
+          <CreateAccountForm onCreated={handleSignedIn} onBack={accountExists ? () => setMode("unlock") : undefined} />
+        </Shell>
+      );
+    } else {
+      gate = (
+        <Shell>
+          <UnlockForm onUnlocked={handleSignedIn} onAddAccount={() => setMode("create")} />
+        </Shell>
+      );
+    }
   }
 
-  return <>{children}</>;
+  return (
+    <>
+      {gate}
+      {/* Locking only hides the app, so open terminals and transfers survive it. */}
+      {user !== null && (
+        <div key={user} className={unlocked ? "contents" : "hidden"} inert={!unlocked}>
+          {children}
+        </div>
+      )}
+    </>
+  );
 }

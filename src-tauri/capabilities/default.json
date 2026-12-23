@@ -27,6 +27,7 @@
     "allow-share-create",
     "allow-share-list",
     "allow-share-revoke",
+    "allow-share-delete",
     "allow-share-lan-base-url",
     "allow-auth-account-exists",
     "allow-auth-list-usernames",
@@ -60,6 +61,7 @@
     "allow-task-list",
     "allow-task-run",
     "allow-task-retry-failed",
+    "allow-task-delete",
     "allow-mdns-browse",
     "allow-wol-send"
   ]

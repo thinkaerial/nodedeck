@@ -19,7 +19,7 @@ async fn main() -> anyhow::Result<()> {
     let username = std::env::var("NODEDECK_USER").expect("set NODEDECK_USER");
     let password = std::env::var("NODEDECK_PASS").expect("set NODEDECK_PASS");
 
-    let params = ssh::ConnectionParams { host, port, username, password };
+    let params = ssh::ConnectionParams { host, port, username, password, private_key_path: None, private_key_passphrase: None };
     let pool = SshPool::default();
 
     println!("== ssh::connect + exec (identification probe) ==");

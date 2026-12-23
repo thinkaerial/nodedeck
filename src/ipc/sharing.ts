@@ -31,3 +31,4 @@ export const createShare = (opts: CreateShareOptions): Promise<ShareRecord> =>
 export const listShares = (): Promise<ShareRecord[]> => invoke("share_list");
 export const revokeShare = (id: string): Promise<void> => invoke("share_revoke", { id });
 export const lanBaseUrl = (): Promise<string | null> => invoke("share_lan_base_url");
+export const deleteShare = (id: string): Promise<void> => invoke("share_delete", { id });

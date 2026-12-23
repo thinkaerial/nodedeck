@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::core::ssh::{self, ConnectionParams};
 use crate::core::ssh_pool::SshPool;
+use crate::core::utf8::Utf8Stream;
 use crate::state::{PtyHandle, PtyInput, PtyRegistry};
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +101,7 @@ pub async fn ssh_pty_open(
             return;
         }
 
+        let mut decoder = Utf8Stream::default();
         loop {
             tokio::select! {
                 input = input_rx.recv() => {
@@ -121,10 +123,11 @@ pub async fn ssh_pty_open(
                         Some(ChannelMsg::Data { ref data }) => {
                             let _ = app_handle.emit(
                                 "pty:data",
-                                PtyDataPayload { session_id: &sid, data: String::from_utf8_lossy(data).to_string() },
+                                PtyDataPayload { session_id: &sid, data: decoder.push(data) },
                             );
                         }
-                        Some(ChannelMsg::ExitStatus { .. }) | None => {
+                        // Wait for Close, not ExitStatus: output can still follow the latter.
+                        Some(ChannelMsg::Close) | None => {
                             let _ = app_handle.emit("pty:closed", PtyEventPayload { session_id: &sid });
                             break;
                         }

@@ -19,7 +19,7 @@ pub fn send_magic_packet(mac_address: &str) -> Result<()> {
 }
 
 fn parse_mac(mac: &str) -> Result<[u8; 6]> {
-    let cleaned: Vec<&str> = mac.split(|c| c == ':' || c == '-').collect();
+    let cleaned: Vec<&str> = mac.split([':', '-']).collect();
     if cleaned.len() != 6 {
         bail!("invalid MAC address: {mac}");
     }

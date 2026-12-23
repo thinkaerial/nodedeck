@@ -4,8 +4,11 @@ use std::sync::Arc;
 use anyhow::Result;
 use russh::{client, Channel};
 use tokio::sync::Mutex;
+use tokio::time::timeout;
 
 use super::ssh::{self, ConnectionParams, HostKeyVerifyingHandler};
+
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 type Handle = client::Handle<HostKeyVerifyingHandler>;
 
@@ -13,7 +16,10 @@ type Handle = client::Handle<HostKeyVerifyingHandler>;
 pub struct SshPool(Arc<Mutex<HashMap<String, Arc<Mutex<Handle>>>>>);
 
 fn pool_key(params: &ConnectionParams) -> String {
-    format!("{}@{}:{}", params.username, params.host, params.port)
+    use std::hash::{Hash, Hasher};
+    let mut secret = std::collections::hash_map::DefaultHasher::new();
+    (&params.password, &params.private_key_path, &params.private_key_passphrase).hash(&mut secret);
+    format!("{}@{}:{}#{:x}", params.username, params.host, params.port, secret.finish())
 }
 
 impl SshPool {
@@ -48,7 +54,7 @@ impl SshPool {
         let handle = self.get_or_connect(params).await?;
         {
             let guard = handle.lock().await;
-            if let Ok(channel) = guard.channel_open_session().await {
+            if let Ok(Ok(channel)) = timeout(OPEN_TIMEOUT, guard.channel_open_session()).await {
                 return Ok(channel);
             }
         }
@@ -56,6 +62,13 @@ impl SshPool {
         self.evict(params).await;
         let handle = self.get_or_connect(params).await?;
         let guard = handle.lock().await;
-        Ok(guard.channel_open_session().await?)
+        Ok(timeout(OPEN_TIMEOUT, guard.channel_open_session())
+            .await
+            .map_err(|_| anyhow::anyhow!("opening a channel to {} timed out", params.host))??)
+    }
+
+    /// Drops every cached connection (logout / account switch).
+    pub async fn clear(&self) {
+        self.0.lock().await.clear();
     }
 }

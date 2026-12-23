@@ -20,10 +20,10 @@ export function SerialScreen() {
   const flowControl = useSerialSessionStore((s) => s.flowControl);
   const setConfig = useSerialSessionStore((s) => s.setConfig);
   const sessionId = useSerialSessionStore((s) => s.sessionId);
-  const setSessionId = useSerialSessionStore((s) => s.setSessionId);
+  const open = useSerialSessionStore((s) => s.open);
+  const close = useSerialSessionStore((s) => s.close);
+  const send = useSerialSessionStore((s) => s.send);
   const lines = useSerialSessionStore((s) => s.lines);
-  const appendLine = useSerialSessionStore((s) => s.appendLine);
-  const resetLines = useSerialSessionStore((s) => s.resetLines);
 
   const [connecting, setConnecting] = useState(false);
   const [input, setInput] = useState("");
@@ -36,7 +36,9 @@ export function SerialScreen() {
       .listPorts()
       .then((p) => {
         setPorts(p);
-        if (p.length && !selected) setSelected(p[0].path);
+        if (!useSerialSessionStore.getState().sessionId && !p.some((port) => port.path === selected)) {
+          setSelected(p[0]?.path ?? null);
+        }
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
@@ -45,36 +47,14 @@ export function SerialScreen() {
   useEffect(refresh, []);
 
   useEffect(() => {
-    // Subscribed at module scope regardless of sessionId so events keep
-    // flowing into the store even if this component briefly isn't mounted
-    // in between renders; the sid check still scopes lines to this session.
-    const unData = serial.onSerialData((sid, data) => {
-      if (sid !== useSerialSessionStore.getState().sessionId) return;
-      appendLine(data);
-    });
-    const unClosed = serial.onSerialClosed((sid) => {
-      if (sid !== useSerialSessionStore.getState().sessionId) return;
-      appendLine("\n[session closed]");
-      setSessionId(null);
-    });
-    return () => {
-      unData.then((u) => u());
-      unClosed.then((u) => u());
-    };
-  }, [appendLine, setSessionId]);
-
-  useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [lines]);
 
   async function handleOpen() {
-    if (!selected) return;
     setConnecting(true);
     setError(null);
-    resetLines();
     try {
-      const id = await serial.openPort(selected, Number(baudRate), parity, stopBits, flowControl);
-      setSessionId(id);
+      await open();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -82,15 +62,14 @@ export function SerialScreen() {
     }
   }
 
-  async function handleClose() {
-    if (sessionId) await serial.closePort(sessionId).catch(() => {});
-    setSessionId(null);
-  }
-
   async function handleSend() {
     if (!sessionId || !input) return;
-    await serial.writePort(sessionId, `${input}\n`).catch(() => {});
-    setInput("");
+    try {
+      await send(`${input}\n`);
+      setInput("");
+    } catch (e) {
+      setError(String(e));
+    }
   }
 
   return (
@@ -134,7 +113,7 @@ export function SerialScreen() {
         <div className="grid grid-cols-4 gap-3 p-3">
           <Field label="Baud rate">
             <select value={baudRate} onChange={(e) => setConfig({ baudRate: e.target.value })} disabled={!!sessionId} className={selectCls}>
-              {["9600", "57600", "115200", "921600"].map((b) => (
+              {["4800", "9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"].map((b) => (
                 <option key={b}>{b}</option>
               ))}
             </select>
@@ -162,7 +141,7 @@ export function SerialScreen() {
         </div>
         <div className="flex justify-end gap-2 border-t border-border-subtle p-3">
           {sessionId ? (
-            <Button variant="danger" size="sm" icon={<Unplug size={13} />} onClick={handleClose}>
+            <Button variant="danger" size="sm" icon={<Unplug size={13} />} onClick={() => void close()}>
               Close session
             </Button>
           ) : (

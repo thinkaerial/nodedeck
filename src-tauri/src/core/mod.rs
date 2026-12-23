@@ -14,5 +14,6 @@ pub mod sharing;
 pub mod ssh;
 pub mod ssh_pool;
 pub mod tasks;
+pub mod utf8;
 pub mod wol;
 pub mod vault;

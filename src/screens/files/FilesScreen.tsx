@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { Folder, File as FileIcon, ChevronRight, Home, Upload, Download, Loader2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Folder, File as FileIcon, ChevronRight, CornerLeftUp, Home, Upload, Download, Loader2, X } from "lucide-react";
 import { useDevice, useDeviceConnection } from "../../lib/useDevice";
 import { Button } from "../../components/ui/Button";
-import { listDir as sftpListDir, uploadFile, downloadFile, onTransferProgress } from "../../ipc/sftp";
+import { listDir as sftpListDir } from "../../ipc/sftp";
+import { execCommand } from "../../ipc/ssh";
+import { ConfirmModal } from "../../components/ui/ConfirmModal";
+import { useTransfersStore, type Transfer } from "../../state/transfers";
 import * as localfs from "../../ipc/localfs";
 import type { SftpEntry } from "../../ipc/types";
 import { useFilesBrowserStore } from "../../state/filesBrowser";
@@ -21,14 +24,26 @@ interface Row {
   size: string;
 }
 
-interface Transfer {
-  id: string;
-  name: string;
-  dir: "up" | "down";
-  sent: number;
-  total: number;
-  status: "running" | "done" | "error";
-  error?: string;
+function joinPath(dir: string, name: string) {
+  if (dir === ".") return name;
+  return /[\\/]$/.test(dir) ? `${dir}${name}` : `${dir}/${name}`;
+}
+
+function parentPath(path: string) {
+  if (path === "/") return "/";
+  // Only reached if the remote home directory couldn't be resolved.
+  if (path === "." || /^\.\.(\/\.\.)*$/.test(path)) return path === "." ? ".." : `${path}/..`;
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (cut < 0) return ".";
+  return cut === 0 ? "/" : path.slice(0, cut);
+}
+
+/** Clickable path segments, root first. */
+function crumbs(path: string) {
+  const absolute = path.startsWith("/");
+  const parts = path.split("/").filter(Boolean);
+  const list = parts.map((label, i) => ({ label, path: (absolute ? "/" : "") + parts.slice(0, i + 1).join("/") }));
+  return absolute ? [{ label: "/", path: "/" }, ...list] : list;
 }
 
 function Pane({
@@ -40,6 +55,8 @@ function Pane({
   selected,
   onSelect,
   onEnterDir,
+  onNavigate,
+  onHome,
 }: {
   title: string;
   path: string;
@@ -49,15 +66,32 @@ function Pane({
   selected: string | null;
   onSelect: (name: string, type: "dir" | "file") => void;
   onEnterDir?: (name: string) => void;
+  onNavigate: (path: string) => void;
+  onHome: () => void;
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b border-border-subtle bg-bg-surface px-3 py-2">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">{title}</span>
-        <div className="ml-auto flex items-center gap-1 font-mono text-[11px] text-text-tertiary truncate">
-          <Home size={12} className="shrink-0" />
-          <ChevronRight size={11} className="shrink-0" />
-          <span className="truncate">{path}</span>
+        <div className="ml-auto flex min-w-0 items-center gap-1 font-mono text-[11px] text-text-tertiary">
+          <button onClick={() => onNavigate(parentPath(path))} title="Up one folder" className="shrink-0 hover:text-text-primary">
+            <CornerLeftUp size={12} />
+          </button>
+          <button onClick={onHome} title="Home folder" className="shrink-0 hover:text-text-primary">
+            <Home size={12} />
+          </button>
+          <div className="flex min-w-0 flex-row-reverse overflow-hidden whitespace-nowrap">
+            <div className="flex items-center">
+              {crumbs(path).map((c) => (
+                <span key={c.path} className="flex items-center">
+                  <ChevronRight size={11} className="shrink-0" />
+                  <button onClick={() => onNavigate(c.path)} className="hover:text-text-primary">
+                    {c.label}
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
@@ -116,40 +150,22 @@ export function FilesScreen() {
   }
 
   const [remotePath, setRemotePathState] = useState(remotePathByDevice[device.id] ?? ".");
-  function setRemotePath(update: string | ((p: string) => string)) {
-    setRemotePathState((prev) => {
-      const next = typeof update === "function" ? update(prev) : update;
-      setStoredRemotePath(device.id, next);
-      return next;
-    });
+  function setRemotePath(next: string) {
+    setRemotePathState(next);
+    setStoredRemotePath(device.id, next);
   }
+  const [remoteHome, setRemoteHome] = useState<string | null>(null);
   const [remoteEntries, setRemoteEntries] = useState<SftpEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] = useState<{ name: string; type: "dir" | "file" } | null>(null);
+  const [overwrite, setOverwrite] = useState<{ name: string; run: () => void } | null>(null);
 
-  const [transfers, setTransfers] = useState<Transfer[]>([]);
-  const transfersRef = useRef(transfers);
-  transfersRef.current = transfers;
-
-  function reloadRemote() {
-    if (!connection) return;
-    setLoading(true);
-    sftpListDir(connection, remotePath)
-      .then(setRemoteEntries)
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
-  }
-
-  function reloadLocal() {
-    if (localPath === null) return;
-    setLocalLoading(true);
-    localfs
-      .listDir(localPath)
-      .then(setLocalEntries)
-      .catch((e) => setLocalError(String(e)))
-      .finally(() => setLocalLoading(false));
-  }
+  const allTransfers = useTransfersStore((s) => s.transfers);
+  const transfers = allTransfers.filter((t) => t.deviceId === device.id);
+  const completed = useTransfersStore((s) => s.completed[device.id] ?? 0);
+  const startTransfer = useTransfersStore((s) => s.start);
+  const dismissTransfer = useTransfersStore((s) => s.dismiss);
 
   useEffect(() => {
     if (localPath !== null) return;
@@ -157,12 +173,37 @@ export function FilesScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // SFTP starts in "." which has no parent to navigate to, so swap in the
+  // absolute home directory.
+  useEffect(() => {
+    if (!connection) return;
+    let cancelled = false;
+    execCommand(connection, "pwd")
+      .then((res) => {
+        const home = res.stdout.trim();
+        if (cancelled || !home.startsWith("/")) return;
+        setRemoteHome(home);
+        setRemotePathState((p) => (p === "." ? home : p));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [connection]);
+
+  useEffect(() => {
+    setSelectedLocal(null);
+  }, [localPath]);
+
+  useEffect(() => {
+    setSelectedRemote(null);
+  }, [remotePath]);
+
   useEffect(() => {
     if (localPath === null) return;
     let cancelled = false;
     setLocalLoading(true);
     setLocalError(null);
-    setSelectedLocal(null);
     localfs
       .listDir(localPath)
       .then((entries) => !cancelled && setLocalEntries(entries))
@@ -171,14 +212,13 @@ export function FilesScreen() {
     return () => {
       cancelled = true;
     };
-  }, [localPath]);
+  }, [localPath, completed]);
 
   useEffect(() => {
     if (!connection) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    setSelectedRemote(null);
     sftpListDir(connection, remotePath)
       .then((entries) => {
         if (!cancelled) setRemoteEntries(entries);
@@ -192,45 +232,31 @@ export function FilesScreen() {
     return () => {
       cancelled = true;
     };
-  }, [connection, remotePath]);
+  }, [connection, remotePath, completed]);
 
-  useEffect(() => {
-    const unlisten = onTransferProgress((id, sent, total) => {
-      setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, sent, total } : t)));
-    });
-    return () => {
-      unlisten.then((u) => u());
+  function transfer(dir: "up" | "down", name: string, targetExists: boolean) {
+    if (!connection || localPath === null) return;
+    const args = {
+      deviceId: device.id,
+      connection,
+      name,
+      dir,
+      localPath: joinPath(localPath, name),
+      remotePath: joinPath(remotePath, name),
     };
-  }, []);
-
-  async function handleUpload() {
-    if (!connection || !selectedLocal || selectedLocal.type !== "file" || localPath === null) return;
-    const id = crypto.randomUUID();
-    const localFull = `${localPath}/${selectedLocal.name}`;
-    const remoteFull = remotePath === "." ? selectedLocal.name : `${remotePath}/${selectedLocal.name}`;
-    setTransfers((prev) => [{ id, name: selectedLocal.name, dir: "up", sent: 0, total: 0, status: "running" }, ...prev]);
-    try {
-      await uploadFile(connection, localFull, remoteFull, id);
-      setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, status: "done" } : t)));
-      reloadRemote();
-    } catch (e) {
-      setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, status: "error", error: String(e) } : t)));
-    }
+    const run = () => void startTransfer(args);
+    if (targetExists) setOverwrite({ name, run });
+    else run();
   }
 
-  async function handleDownload() {
-    if (!connection || !selectedRemote || selectedRemote.type !== "file" || localPath === null) return;
-    const id = crypto.randomUUID();
-    const remoteFull = remotePath === "." ? selectedRemote.name : `${remotePath}/${selectedRemote.name}`;
-    const localFull = `${localPath}/${selectedRemote.name}`;
-    setTransfers((prev) => [{ id, name: selectedRemote.name, dir: "down", sent: 0, total: 0, status: "running" }, ...prev]);
-    try {
-      await downloadFile(connection, remoteFull, localFull, id);
-      setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, status: "done" } : t)));
-      reloadLocal();
-    } catch (e) {
-      setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, status: "error", error: String(e) } : t)));
-    }
+  function handleUpload() {
+    if (selectedLocal?.type !== "file") return;
+    transfer("up", selectedLocal.name, remoteEntries.some((e) => e.name === selectedLocal.name));
+  }
+
+  function handleDownload() {
+    if (selectedRemote?.type !== "file") return;
+    transfer("down", selectedRemote.name, localEntries.some((e) => e.name === selectedRemote.name));
   }
 
   const localRows: Row[] = localEntries.map((e) => ({
@@ -257,7 +283,9 @@ export function FilesScreen() {
             error={localError}
             selected={selectedLocal?.name ?? null}
             onSelect={(name, type) => setSelectedLocal({ name, type })}
-            onEnterDir={(name) => setLocalPath((p) => `${p}/${name}`)}
+            onEnterDir={(name) => localPath !== null && setLocalPath(joinPath(localPath, name))}
+            onNavigate={setLocalPath}
+            onHome={() => localfs.homeDir().then((h) => h && setLocalPath(h))}
           />
         </div>
         <div className="flex min-h-0 flex-1 flex-col">
@@ -270,7 +298,9 @@ export function FilesScreen() {
               error={error}
               selected={selectedRemote?.name ?? null}
               onSelect={(name, type) => setSelectedRemote({ name, type })}
-              onEnterDir={(name) => setRemotePath((p) => (p === "." ? name : `${p}/${name}`))}
+              onEnterDir={(name) => setRemotePath(joinPath(remotePath, name))}
+              onNavigate={setRemotePath}
+              onHome={() => setRemotePath(remoteHome ?? ".")}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-center text-[12px] text-text-tertiary">
@@ -310,17 +340,26 @@ export function FilesScreen() {
         </div>
         {transfers.length === 0 ? (
           <div className="text-[11px] text-text-tertiary">
-            Click a file in either pane to select it, then Upload or Download. No drag-and-drop yet — see
-            TASKS.md.
+            Click a file in either pane to select it, then Upload or Download. Folders open on double-click.
           </div>
         ) : (
           <div className="space-y-1.5">
             {transfers.map((t) => (
-              <TransferRow key={t.id} transfer={t} onDismiss={() => setTransfers((prev) => prev.filter((x) => x.id !== t.id))} />
+              <TransferRow key={t.id} transfer={t} onDismiss={() => dismissTransfer(t.id)} />
             ))}
           </div>
         )}
       </div>
+      {overwrite && (
+        <ConfirmModal
+          title={`Overwrite ${overwrite.name}?`}
+          confirmLabel="Overwrite"
+          onClose={() => setOverwrite(null)}
+          onConfirm={overwrite.run}
+        >
+          A file with this name already exists at the destination.
+        </ConfirmModal>
+      )}
     </div>
   );
 }

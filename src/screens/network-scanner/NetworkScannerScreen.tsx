@@ -112,7 +112,7 @@ export function NetworkScannerScreen() {
                   </div>
                   <span className="w-40 font-mono text-[11px] text-text-tertiary">{d.mac ?? "MAC unknown"}</span>
                   <span className="w-40 truncate text-[11px] text-text-tertiary">{d.vendor ?? "Unknown vendor"}</span>
-                  <span className="w-16 text-[11px] text-text-tertiary">{d.latency_ms}ms</span>
+                  <span className="w-16 text-[11px] text-text-tertiary">{d.latency_ms == null ? "—" : `${d.latency_ms}ms`}</span>
                   {d.ssh_open ? <Badge variant="accent">SSH open</Badge> : <Badge>no SSH</Badge>}
                   {known ? (
                     <Badge variant="accent" className="ml-auto">

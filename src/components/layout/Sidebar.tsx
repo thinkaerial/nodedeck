@@ -8,6 +8,7 @@ import {
   ListChecks,
   Share2,
   Wrench,
+  Usb,
 } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useUIStore } from "../../state/store";
@@ -17,6 +18,7 @@ const NAV = [
   { to: "/scanner", label: "Network Scanner", icon: Radar },
   { to: "/devices", label: "Devices", icon: Server },
   { to: "/network-tools", label: "Network Tools", icon: Wrench },
+  { to: "/serial", label: "Serial", icon: Usb },
   { to: "/tasks", label: "Tasks", icon: ListChecks },
   { to: "/shares", label: "Shares", icon: Share2 },
   { to: "/security", label: "Credentials & Security", icon: ShieldCheck },

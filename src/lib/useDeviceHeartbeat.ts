@@ -11,7 +11,10 @@ const INTERVAL_MS = 20_000;
  * that device's screen.
  */
 export function useDeviceHeartbeat() {
-  const devices = useRealDevicesStore((s) => s.devices);
+  // Re-check whenever a device is added, removed or repointed.
+  const targets = useRealDevicesStore((s) =>
+    s.devices.map((d) => `${d.id}@${d.connection.host}:${d.connection.port}`).join(),
+  );
   const setStatus = useRealDevicesStore((s) => s.setStatus);
 
   useEffect(() => {
@@ -39,6 +42,5 @@ export function useDeviceHeartbeat() {
       cancelled = true;
       clearInterval(interval);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [devices.length]);
+  }, [targets, setStatus]);
 }

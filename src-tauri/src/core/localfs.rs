@@ -17,8 +17,12 @@ pub fn home_dir() -> Option<String> {
 pub fn list_dir(path: &str) -> Result<Vec<LocalEntry>> {
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
+        let Ok(entry) = entry else { continue };
+        // Follow symlinks (a linked folder should open as a folder); fall back
+        // to the link itself when its target is missing.
+        let Ok(metadata) = std::fs::metadata(entry.path()).or_else(|_| entry.metadata()) else {
+            continue;
+        };
         entries.push(LocalEntry {
             name: entry.file_name().to_string_lossy().to_string(),
             is_dir: metadata.is_dir(),

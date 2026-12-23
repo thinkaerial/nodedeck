@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, Import, Download, Server, X, Loader2, Check } from "lucide-react";
 import { useAllDevices } from "../../lib/useAllDevices";
-import { useRealDevicesStore } from "../../state/realDevices";
+import { useRealDevicesStore, NO_GROUP } from "../../state/realDevices";
 import { useUIStore } from "../../state/store";
 import { StatusDot, statusLabel } from "../../components/ui/StatusDot";
 import { Badge } from "../../components/ui/Badge";
@@ -10,6 +10,7 @@ import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { DEVICE_TYPE_ICON, DEVICE_TYPE_LABEL } from "../../lib/deviceMeta";
 import { AddDeviceModal } from "../../components/devices/AddDeviceModal";
+import { ConfirmModal } from "../../components/ui/ConfirmModal";
 import * as groupsApi from "../../ipc/groups";
 import type { DbGroup } from "../../ipc/groups";
 
@@ -54,7 +55,7 @@ function ImportExportModal({ mode, onClose, onDone }: { mode: "import" | "export
         <input
           value={path}
           onChange={(e) => setPath(e.target.value)}
-          placeholder="/Users/you/nodedeck-devices.json"
+          placeholder="~/nodedeck-devices.json"
           className="w-full rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 font-mono text-[12px] text-text-primary outline-none focus:border-accent"
         />
         {message && (
@@ -85,19 +86,42 @@ export function DevicesScreen() {
   const [groups, setGroups] = useState<DbGroup[]>([]);
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
+  const [groupError, setGroupError] = useState("");
+  const [deletingGroup, setDeletingGroup] = useState<DbGroup | null>(null);
+  const realDevices = useRealDevicesStore((s) => s.devices);
+  const updateDevice = useRealDevicesStore((s) => s.updateDevice);
+  const clearGroup = useRealDevicesStore((s) => s.clearGroup);
 
   function refreshGroups() {
-    groupsApi.listGroups().then(setGroups).catch(() => {});
+    groupsApi.listGroups().then(setGroups).catch((e) => setGroupError(String(e)));
   }
 
   useEffect(refreshGroups, []);
 
   async function handleCreateGroup() {
-    if (!newGroupName.trim()) return;
-    await groupsApi.createGroup(newGroupName.trim());
+    const name = newGroupName.trim();
+    if (!name) return;
+    setGroupError("");
     setNewGroupName("");
     setAddingGroup(false);
-    refreshGroups();
+    try {
+      await groupsApi.createGroup(name);
+      refreshGroups();
+    } catch (e) {
+      setGroupError(String(e));
+    }
+  }
+
+  async function handleDeleteGroup(group: DbGroup) {
+    setGroupError("");
+    try {
+      await groupsApi.deleteGroup(group.id);
+      clearGroup(group.id);
+      if (activeGroup === group.id) setActiveGroup("all");
+      refreshGroups();
+    } catch (e) {
+      setGroupError(String(e));
+    }
   }
 
   const filtered = devices.filter((d) => activeGroup === "all" || d.groupId === activeGroup);
@@ -115,7 +139,10 @@ export function DevicesScreen() {
               autoFocus
               value={newGroupName}
               onChange={(e) => setNewGroupName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleCreateGroup()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleCreateGroup();
+                if (e.key === "Escape") setAddingGroup(false);
+              }}
               placeholder="Group name"
               className="w-full rounded-md border border-border-default bg-bg-base px-2 py-1 text-[12px] text-text-primary outline-none focus:border-accent"
             />
@@ -134,19 +161,22 @@ export function DevicesScreen() {
           <span className="text-[11px] text-text-tertiary">{devices.length}</span>
         </button>
         {groups.map((g) => (
-          <button
+          <div
             key={g.id}
-            onClick={() => setActiveGroup(g.id)}
-            className={`mb-0.5 flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[13px] ${
+            className={`mb-0.5 flex w-full items-center gap-1 rounded-md pr-1 text-[13px] ${
               activeGroup === g.id ? "bg-accent-soft text-accent" : "text-text-secondary hover:bg-bg-hover"
             }`}
           >
-            <span className="truncate">{g.name}</span>
-            <span className="text-[11px] text-text-tertiary">
-              {devices.filter((d) => d.groupId === g.id).length}
-            </span>
-          </button>
+            <button onClick={() => setActiveGroup(g.id)} className="flex min-w-0 flex-1 items-center justify-between px-2 py-1.5 text-left">
+              <span className="truncate">{g.name}</span>
+              <span className="text-[11px] text-text-tertiary">{devices.filter((d) => d.groupId === g.id).length}</span>
+            </button>
+            <button onClick={() => setDeletingGroup(g)} title="Delete group" className="shrink-0 text-text-tertiary hover:text-status-error">
+              <X size={12} />
+            </button>
+          </div>
         ))}
+        {groupError && <div className="mt-2 text-[11px] text-status-error">{groupError}</div>}
       </aside>
 
       <div className="flex-1 overflow-auto">
@@ -169,10 +199,12 @@ export function DevicesScreen() {
           <div className="flex flex-col items-center">
             <EmptyState
               icon={<Server size={18} />}
-              title="No devices yet"
+              title={activeGroup === "all" ? "No devices yet" : "No devices in this group"}
               detail={
-                showDemoDevices
-                  ? "No devices in this group."
+                activeGroup !== "all"
+                  ? "Assign one with the Group column under All devices."
+                  : showDemoDevices
+                  ? "Nothing to show."
                   : 'Click "Add device" to connect your first real device by IP, or preview the UI with demo devices.'
               }
             />
@@ -191,6 +223,7 @@ export function DevicesScreen() {
               <th className="px-4 py-2 font-medium">Type</th>
               <th className="px-4 py-2 font-medium">IP / Host</th>
               <th className="px-4 py-2 font-medium">Status</th>
+              <th className="px-4 py-2 font-medium">Group</th>
               <th className="px-4 py-2 font-medium">Tags</th>
               <th className="px-4 py-2 font-medium">Last seen</th>
             </tr>
@@ -216,6 +249,24 @@ export function DevicesScreen() {
                     </span>
                   </td>
                   <td className="px-4 py-2.5">
+                    {realDevices.some((r) => r.id === d.id) ? (
+                      <select
+                        value={d.groupId}
+                        onChange={(e) => updateDevice(d.id, { groupId: e.target.value }).catch(() => {})}
+                        className="rounded-md border border-border-default bg-bg-base px-2 py-1 text-[12px] text-text-primary outline-none"
+                      >
+                        <option value={NO_GROUP}>No group</option>
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="text-text-tertiary">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5">
                     <div className="flex gap-1">
                       {d.tags.map((t) => (
                         <Badge key={t}>{t}</Badge>
@@ -231,6 +282,16 @@ export function DevicesScreen() {
         )}
       </div>
 
+      {deletingGroup && (
+        <ConfirmModal
+          title={`Delete group ${deletingGroup.name}?`}
+          confirmLabel="Delete group"
+          onClose={() => setDeletingGroup(null)}
+          onConfirm={() => handleDeleteGroup(deletingGroup)}
+        >
+          Devices in this group are kept and become ungrouped.
+        </ConfirmModal>
+      )}
       {showAddModal && <AddDeviceModal onClose={() => setShowAddModal(false)} />}
       {importExportMode && (
         <ImportExportModal

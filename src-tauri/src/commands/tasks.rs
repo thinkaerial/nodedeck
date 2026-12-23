@@ -66,7 +66,7 @@ fn connection_params_for(device: &db::DbDevice) -> ConnectionParams {
     }
 }
 
-async fn execute_run(app: &AppHandle, pool: &SshPool, owner: &str, task: &DbTask, run: &DbTaskRun) {
+async fn execute_run(app: &AppHandle, pool: &SshPool, owner: &str, task: &DbTask, run: &DbTaskRun, multi_device: bool) {
     let _ = db::update_task_run_status(&run.id, "running", None);
     let _ = app.emit(
         "task:update",
@@ -90,6 +90,12 @@ async fn execute_run(app: &AppHandle, pool: &SshPool, owner: &str, task: &DbTask
     };
 
     let kind = match tasks::parse_task_kind(&task.task_type, &task.config_json) {
+        Ok(tasks::TaskKind::DownloadLogs { remote_path, local_path }) if multi_device => {
+            tasks::TaskKind::DownloadLogs {
+                remote_path,
+                local_path: tasks::per_device_path(&local_path, &device.alias),
+            }
+        }
         Ok(k) => k,
         Err(e) => {
             let _ = db::update_task_run_status(&run.id, "failed", Some(&format!("bad task config: {e}")));
@@ -129,20 +135,33 @@ pub async fn task_run(
         .find(|t| t.id == task_id)
         .ok_or_else(|| "task not found".to_string())?;
     let runs = db::list_task_runs(&task_id).map_err(|e| e.to_string())?;
+    let multi_device = runs.len() > 1;
     let queued: Vec<_> = runs.into_iter().filter(|r| r.status == "queued").collect();
 
     let pool = pool.inner().clone();
-    let futures = queued.iter().map(|run| execute_run(&app, &pool, &owner, &task, run));
+    let futures = queued.iter().map(|run| execute_run(&app, &pool, &owner, &task, run, multi_device));
     futures::future::join_all(futures).await;
 
     Ok(())
 }
 
 #[tauri::command]
-pub fn task_retry_failed(task_id: String) -> Result<(), String> {
+pub fn task_retry_failed(session: State<'_, AppSession>, task_id: String) -> Result<(), String> {
+    let owner = session.current_user()?;
+    if !db::list_tasks(&owner).map_err(|e| e.to_string())?.iter().any(|t| t.id == task_id) {
+        return Err("task not found".to_string());
+    }
     let runs = db::list_task_runs(&task_id).map_err(|e| e.to_string())?;
     for run in runs.iter().filter(|r| r.status == "failed") {
         db::increment_retry_and_requeue(&run.id).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn task_delete(session: State<'_, AppSession>, task_id: String) -> Result<(), String> {
+    let owner = session.current_user()?;
+    db::delete_task(&owner, &task_id).map_err(|e| e.to_string())?;
+    db::log_audit(&owner, &owner, "task_deleted", Some(&task_id));
     Ok(())
 }

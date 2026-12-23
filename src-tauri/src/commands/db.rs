@@ -1,6 +1,7 @@
 use tauri::State;
 
 use crate::core::db::{self, DbAuditEntry, DbDevice, DbGroup};
+use crate::core::ssh::expand_tilde;
 use crate::state::AppSession;
 
 #[tauri::command]
@@ -40,10 +41,15 @@ pub fn db_delete_device(session: State<'_, AppSession>, id: String) -> Result<()
 #[tauri::command]
 pub fn db_import_devices(session: State<'_, AppSession>, file_path: String) -> Result<u32, String> {
     let owner = session.current_user()?;
+    let file_path = expand_tilde(&file_path);
     let contents = std::fs::read_to_string(&file_path).map_err(|e| e.to_string())?;
-    let devices: Vec<DbDevice> = serde_json::from_str(&contents).map_err(|e| e.to_string())?;
+    let mut devices: Vec<DbDevice> = serde_json::from_str(&contents).map_err(|e| e.to_string())?;
     let count = devices.len() as u32;
-    for device in &devices {
+    for device in &mut devices {
+        // Importing another account's export must create new rows.
+        if db::id_taken_by_other(&owner, &device.id).map_err(|e| e.to_string())? {
+            device.id = uuid::Uuid::new_v4().to_string();
+        }
         db::upsert_device(&owner, device).map_err(|e| e.to_string())?;
     }
     db::log_audit(&owner, &owner, "devices_imported", Some(&format!("{count} device(s) from {file_path}")));
@@ -55,6 +61,7 @@ pub fn db_export_devices(session: State<'_, AppSession>, file_path: String) -> R
     let owner = session.current_user()?;
     let devices = db::list_devices(&owner).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?;
+    let file_path = expand_tilde(&file_path);
     std::fs::write(&file_path, json).map_err(|e| e.to_string())?;
     db::log_audit(&owner, &owner, "devices_exported", Some(&file_path));
     Ok(())

@@ -78,7 +78,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 /// `~` isn't expanded by the filesystem — only shells do that — so a path
 /// like `~/.ssh/id_ed25519` typed into the Add Device form would otherwise
 /// fail with "no such file". This mirrors what any real SSH client does.
-fn expand_tilde(path: &str) -> String {
+pub fn expand_tilde(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest).to_string_lossy().to_string();
@@ -89,7 +89,11 @@ fn expand_tilde(path: &str) -> String {
 
 pub async fn connect(params: &ConnectionParams) -> Result<client::Handle<HostKeyVerifyingHandler>> {
     let config = Arc::new(client::Config {
-        inactivity_timeout: Some(Duration::from_secs(15)),
+        // Keepalives (not an inactivity timeout, which drops a quiet but healthy
+        // session) detect a dead peer after roughly a minute.
+        inactivity_timeout: None,
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
         ..<_>::default()
     });
 

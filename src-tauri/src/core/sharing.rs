@@ -16,6 +16,8 @@ pub struct ShareAccessEntry {
 #[derive(Debug, Clone, Serialize)]
 pub struct ShareRecord {
     pub id: String,
+    #[serde(skip)]
+    pub owner: String,
     pub file_name: String,
     #[serde(skip)]
     pub source_path: PathBuf,
@@ -43,12 +45,15 @@ fn now() -> u64 {
 
 pub async fn create_share(
     registry: &ShareRegistry,
+    owner: String,
     source_path: String,
     password: Option<String>,
     expires_in_secs: Option<u64>,
     download_limit: Option<u32>,
 ) -> Result<ShareRecord> {
-    let path = PathBuf::from(&source_path);
+    let path = PathBuf::from(super::ssh::expand_tilde(&source_path));
+    // An empty box means "no password", not a share protected by "".
+    let password = password.filter(|p| !p.is_empty());
     let metadata = std::fs::metadata(&path)?;
     if !metadata.is_file() {
         bail!("not a file: {source_path}");
@@ -60,6 +65,7 @@ pub async fn create_share(
 
     let record = ShareRecord {
         id: Uuid::new_v4().to_string(),
+        owner,
         file_name,
         source_path: path,
         token: Uuid::new_v4().simple().to_string(),
@@ -77,17 +83,22 @@ pub async fn create_share(
     Ok(record)
 }
 
-pub async fn list_shares(registry: &ShareRegistry) -> Vec<ShareRecord> {
-    let mut list: Vec<ShareRecord> = registry.lock().await.values().cloned().collect();
-    list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+pub async fn list_shares(registry: &ShareRegistry, owner: &str) -> Vec<ShareRecord> {
+    let mut list: Vec<ShareRecord> =
+        registry.lock().await.values().filter(|r| r.owner == owner).cloned().collect();
+    list.sort_by_key(|r| std::cmp::Reverse(r.created_at));
     list
 }
 
-pub async fn revoke_share(registry: &ShareRegistry, id: &str) -> Result<()> {
+pub async fn revoke_share(registry: &ShareRegistry, owner: &str, id: &str) -> Result<()> {
     let mut guard = registry.lock().await;
-    let Some(record) = guard.values_mut().find(|r| r.id == id) else {
+    let Some(record) = guard.values_mut().find(|r| r.id == id && r.owner == owner) else {
         bail!("share not found");
     };
     record.revoked = true;
     Ok(())
+}
+
+pub async fn delete_share(registry: &ShareRegistry, owner: &str, id: &str) {
+    registry.lock().await.retain(|_, r| !(r.id == id && r.owner == owner));
 }

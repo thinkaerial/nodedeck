@@ -58,6 +58,7 @@ function GenericToolPanel({ toolId }: { toolId: Exclude<ToolId, "mdns" | "wol"> 
             <input
               value={target}
               onChange={(e) => setTarget(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && target && !loading && run()}
               placeholder={toolId === "port" ? "10.104.17.161:22" : "10.104.17.161 or hostname"}
               className="flex-1 rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 font-mono text-[12px] text-text-primary outline-none focus:border-accent"
             />
@@ -82,12 +83,16 @@ function GenericToolPanel({ toolId }: { toolId: Exclude<ToolId, "mdns" | "wol"> 
 function MdnsPanel() {
   const [entries, setEntries] = useState<MdnsEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
   async function run() {
     setLoading(true);
     setEntries(null);
+    setError("");
     try {
       setEntries(await mdns.browse());
+    } catch (e) {
+      setError(String(e));
     } finally {
       setLoading(false);
     }
@@ -101,7 +106,8 @@ function MdnsPanel() {
           {loading ? "Browsing…" : "Browse"}
         </Button>
         <div className="min-h-[8rem] rounded-md bg-[#0a0c11] p-3 font-mono text-[12px] text-[#c9d1d9]">
-          {entries === null && !loading && <span className="text-text-tertiary">Run to see results…</span>}
+          {error && <span className="text-status-error">error: {error}</span>}
+          {entries === null && !loading && !error && <span className="text-text-tertiary">Run to see results…</span>}
           {entries !== null && entries.length === 0 && (
             <span className="text-text-tertiary">
               No mDNS advertisements found. Not every device publishes _ssh._tcp by default (many minimal Linux images
@@ -109,7 +115,7 @@ function MdnsPanel() {
             </span>
           )}
           {entries?.map((e) => (
-            <div key={e.hostname}>
+            <div key={`${e.hostname} ${e.service_type}`}>
               {e.hostname} — {e.addresses.join(", ")}:{e.port} ({e.service_type})
             </div>
           ))}
@@ -145,6 +151,7 @@ function WolPanel() {
           <input
             value={mac}
             onChange={(e) => setMac(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && mac && !loading && run()}
             placeholder="b8:27:eb:d3:63:a1"
             className="flex-1 rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 font-mono text-[12px] text-text-primary outline-none focus:border-accent"
           />
@@ -180,7 +187,7 @@ export function NetworkToolsScreen() {
       </aside>
 
       <div className="mx-auto max-w-2xl flex-1 p-4">
-        {active === "mdns" ? <MdnsPanel /> : active === "wol" ? <WolPanel /> : <GenericToolPanel toolId={active} />}
+        {active === "mdns" ? <MdnsPanel /> : active === "wol" ? <WolPanel /> : <GenericToolPanel key={active} toolId={active} />}
       </div>
     </div>
   );

@@ -37,6 +37,7 @@ export const router = createBrowserRouter([
           { path: "serial", element: <SerialScreen /> },
         ],
       },
+      { path: "/serial", element: <SerialScreen /> },
       { path: "/network-tools", element: <NetworkToolsScreen /> },
       { path: "/shares", element: <SharesScreen /> },
       { path: "/tasks", element: <TasksScreen /> },

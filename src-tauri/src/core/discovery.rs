@@ -39,6 +39,9 @@ fn parse_cidr(cidr: &str) -> Result<(u32, u8)> {
     let (base, prefix) = cidr.split_once('/').unwrap_or((cidr, "24"));
     let base: Ipv4Addr = base.parse()?;
     let prefix: u8 = prefix.parse()?;
+    if prefix > 32 {
+        bail!("invalid CIDR prefix /{prefix}");
+    }
     if prefix < 22 {
         bail!("CIDR range too large — use /22 or smaller (max ~1000 hosts)");
     }
@@ -114,10 +117,11 @@ pub async fn scan(cidr: &str) -> Result<Vec<DiscoveredDevice>> {
 
     let probes = stream::iter(ips.into_iter().map(|ip| async move {
         let start = std::time::Instant::now();
-        let ssh_probe = tcp_probe(ip, 22);
+        let ssh_probe = port_open(ip, 22);
+        let ssh_alive = tcp_probe(ip, 22);
         let alive_probe = any_port_reachable(ip);
-        let (ssh_open, alive) = tokio::join!(ssh_probe, alive_probe);
-        (ip, ssh_open, ssh_open || alive, start.elapsed().as_millis() as u64)
+        let (ssh_open, ssh_answered, alive) = tokio::join!(ssh_probe, ssh_alive, alive_probe);
+        (ip, ssh_open, ssh_answered || alive, start.elapsed().as_millis() as u64)
     }))
     .buffer_unordered(256)
     .collect::<Vec<_>>()
@@ -160,7 +164,7 @@ pub async fn scan(cidr: &str) -> Result<Vec<DiscoveredDevice>> {
         })
         .collect();
 
-    devices.sort_by(|a, b| a.ip.cmp(&b.ip));
+    devices.sort_by_key(|d| d.ip.parse::<Ipv4Addr>().ok());
     Ok(devices)
 }
 
@@ -189,4 +193,13 @@ async fn any_port_reachable(ip: Ipv4Addr) -> bool {
         }
     }
     false
+}
+
+/// True only when the port actually accepts a connection.
+pub async fn port_open(ip: Ipv4Addr, port: u16) -> bool {
+    let addr = SocketAddr::from((ip, port));
+    matches!(
+        tokio::time::timeout(Duration::from_millis(800), TcpStream::connect(addr)).await,
+        Ok(Ok(_))
+    )
 }

@@ -8,6 +8,9 @@ export interface RealDevice extends Device {
   connection: ConnectionParams;
 }
 
+/** `groupId` of a real device that isn't in any custom group. */
+export const NO_GROUP = "grp-real";
+
 function toDbDevice(d: RealDevice): db.DbDevice {
   return {
     id: d.id,
@@ -35,7 +38,7 @@ function fromDbDevice(row: db.DbDevice): RealDevice {
     ip: row.ip,
     hostname: row.hostname,
     macVendor: row.mac_vendor ?? undefined,
-    groupId: row.group_id ?? "grp-real",
+    groupId: row.group_id ?? NO_GROUP,
     tags: row.tags,
     lastSeen: "unknown",
     sshPort: row.ssh_port,
@@ -53,14 +56,12 @@ function fromDbDevice(row: db.DbDevice): RealDevice {
 
 /** One-time migration from the old localStorage-only persistence. */
 const LEGACY_KEY = "nodedeck-real-devices";
-function migrateLegacyLocalStorage(): RealDevice[] {
+function readLegacyLocalStorage(): RealDevice[] {
   try {
     const raw = localStorage.getItem(LEGACY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    const devices: RealDevice[] = parsed?.state?.devices ?? [];
-    localStorage.removeItem(LEGACY_KEY);
-    return devices;
+    return parsed?.state?.devices ?? [];
   } catch {
     return [];
   }
@@ -69,51 +70,74 @@ function migrateLegacyLocalStorage(): RealDevice[] {
 interface RealDevicesState {
   devices: RealDevice[];
   loaded: boolean;
+  /** Last load/save/delete failure, shown app-wide until dismissed. */
+  error: string | null;
+  clearError: () => void;
   loadFromDb: () => Promise<void>;
-  addDevice: (device: RealDevice) => void;
-  updateDevice: (id: string, patch: Partial<RealDevice>) => void;
+  addDevice: (device: RealDevice) => Promise<void>;
+  updateDevice: (id: string, patch: Partial<RealDevice>) => Promise<void>;
   setStatus: (id: string, status: RealDevice["status"], lastSeen?: string) => void;
-  removeDevice: (id: string) => void;
+  removeDevice: (id: string) => Promise<void>;
+  /** Mirrors what the backend does to members when a group is deleted. */
+  clearGroup: (groupId: string) => void;
 }
 
 /**
  * Backed by embedded SQLite (`core/db.rs` — bundled SQLite, no separate
  * install), not local storage. `loadFromDb` hydrates on app start and
  * migrates any devices left over from the pre-SQLite localStorage-only
- * version. Every write here also writes through to the DB — for a handful
- * of devices at typical heartbeat/edit frequency this is cheap and keeps the
- * logic simple; split into a separate "persist" method later if it ever
- * shows up as a real cost.
+ * version. Writes go to the DB first; the in-memory list only changes once the
+ * write succeeded, and failures are both recorded in `error` and re-thrown.
  */
 export const useRealDevicesStore = create<RealDevicesState>((set, get) => ({
   devices: [],
   loaded: false,
+  error: null,
+  clearError: () => set({ error: null }),
   loadFromDb: async () => {
     try {
       const rows = await db.listDevices();
       let devices = rows.map(fromDbDevice);
       if (devices.length === 0) {
-        const legacy = migrateLegacyLocalStorage();
+        const legacy = readLegacyLocalStorage();
         if (legacy.length > 0) {
-          await Promise.all(legacy.map((d) => db.saveDevice(toDbDevice(d)).catch(() => {})));
+          await Promise.all(legacy.map((d) => db.saveDevice(toDbDevice(d))));
+          localStorage.removeItem(LEGACY_KEY);
           devices = legacy;
         }
       }
+      // Keep live status for devices we already had (reload after import).
+      const previous = new Map(get().devices.map((d) => [d.id, d]));
+      devices = devices.map((d) => {
+        const old = previous.get(d.id);
+        return old ? { ...d, status: old.status, lastSeen: old.lastSeen } : d;
+      });
       set({ devices, loaded: true });
-    } catch {
-      set({ loaded: true });
+    } catch (e) {
+      set({ loaded: true, error: `Could not load devices: ${String(e)}` });
     }
   },
-  addDevice: (device) => {
+  addDevice: async (device) => {
+    try {
+      await db.saveDevice(toDbDevice(device));
+    } catch (e) {
+      set({ error: `Could not save ${device.alias}: ${String(e)}` });
+      throw e;
+    }
     set((s) => ({ devices: [...s.devices.filter((d) => d.id !== device.id), device] }));
-    db.saveDevice(toDbDevice(device)).catch(() => {});
   },
-  updateDevice: (id, patch) => {
+  updateDevice: async (id, patch) => {
+    const current = get().devices.find((d) => d.id === id);
+    if (!current) return;
+    try {
+      await db.saveDevice(toDbDevice({ ...current, ...patch }));
+    } catch (e) {
+      set({ error: `Could not save ${current.alias}: ${String(e)}` });
+      throw e;
+    }
     set((s) => ({
       devices: s.devices.map((d) => (d.id === id ? { ...d, ...patch } : d)),
     }));
-    const updated = get().devices.find((d) => d.id === id);
-    if (updated) db.saveDevice(toDbDevice(updated)).catch(() => {});
   },
   // In-memory only, deliberately not persisted — status/lastSeen are derived
   // from live reachability checks (heartbeat, reconnect), not real device
@@ -125,8 +149,18 @@ export const useRealDevicesStore = create<RealDevicesState>((set, get) => ({
       devices: s.devices.map((d) => (d.id === id ? { ...d, status, ...(lastSeen ? { lastSeen } : {}) } : d)),
     }));
   },
-  removeDevice: (id) => {
+  removeDevice: async (id) => {
+    try {
+      await db.deleteDevice(id);
+    } catch (e) {
+      set({ error: `Could not remove device: ${String(e)}` });
+      throw e;
+    }
     set((s) => ({ devices: s.devices.filter((d) => d.id !== id) }));
-    db.deleteDevice(id).catch(() => {});
+  },
+  clearGroup: (groupId) => {
+    set((s) => ({
+      devices: s.devices.map((d) => (d.groupId === groupId ? { ...d, groupId: NO_GROUP } : d)),
+    }));
   },
 }));

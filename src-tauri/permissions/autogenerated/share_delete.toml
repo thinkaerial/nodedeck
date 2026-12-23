@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-delete"
+description = "Enables the share_delete command without any pre-configured scope."
+commands.allow = ["share_delete"]
+
+[[permission]]
+identifier = "deny-share-delete"
+description = "Denies the share_delete command without any pre-configured scope."
+commands.deny = ["share_delete"]

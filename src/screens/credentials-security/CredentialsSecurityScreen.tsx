@@ -1,90 +1,28 @@
 import { useEffect, useState } from "react";
-import { KeyRound, ShieldAlert, ShieldCheck, Users, ScrollText, Pencil, Loader2, Check, X, Fingerprint } from "lucide-react";
+import { KeyRound, ShieldAlert, ShieldCheck, ScrollText, Pencil, Loader2, Fingerprint } from "lucide-react";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
-import { PasswordInput } from "../../components/ui/PasswordInput";
+import { AddDeviceModal } from "../../components/devices/AddDeviceModal";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useRealDevicesStore, type RealDevice } from "../../state/realDevices";
-import { testConnection } from "../../ipc/ssh";
 import { getKnownHostKey, forgetKnownHostKey } from "../../ipc/knownHosts";
 import { listAuditLog } from "../../ipc/groups";
 import type { DbAuditEntry } from "../../ipc/groups";
 
-const ROLES = [
-  { name: "Admin", desc: "Full access, including destructive fleet tasks and vault management" },
-  { name: "Engineer", desc: "Connect, monitor, run non-destructive tasks" },
-  { name: "Operator", desc: "Connect and monitor only" },
-  { name: "Viewer", desc: "Read-only dashboard access" },
-];
-
 function CredentialRow({ device }: { device: RealDevice }) {
-  const updateDevice = useRealDevicesStore((s) => s.updateDevice);
   const [editing, setEditing] = useState(false);
-  const [username, setUsername] = useState(device.connection.username);
-  const [password, setPassword] = useState(device.connection.password);
-  const [status, setStatus] = useState<"idle" | "saving" | "error">("idle");
-  const [error, setError] = useState("");
-
-  async function handleSave() {
-    setStatus("saving");
-    setError("");
-    const newConnection = { ...device.connection, username, password };
-    try {
-      await testConnection(newConnection);
-      updateDevice(device.id, { connection: newConnection, status: "online", lastSeen: "just now" });
-      setStatus("idle");
-      setEditing(false);
-    } catch (e) {
-      setStatus("error");
-      setError(String(e));
-    }
-  }
-
-  function handleCancel() {
-    setUsername(device.connection.username);
-    setPassword(device.connection.password);
-    setError("");
-    setStatus("idle");
-    setEditing(false);
-  }
-
-  if (!editing) {
-    return (
-      <div className="flex items-center gap-3 px-3 py-2.5 text-[13px]">
-        <KeyRound size={14} className="text-text-tertiary" />
-        <span className="flex-1 text-text-primary">
-          {device.connection.username}@{device.connection.host}:{device.connection.port}
-        </span>
-        <Badge>password (local storage)</Badge>
-        <Button size="sm" variant="ghost" icon={<Pencil size={12} />} onClick={() => setEditing(true)}>
-          Edit
-        </Button>
-      </div>
-    );
-  }
-
   return (
-    <div className="px-3 py-3 text-[13px]">
-      <div className="mb-1 font-mono text-[11px] text-text-tertiary">
-        {device.connection.host}:{device.connection.port}
-      </div>
-      <div className="flex items-center gap-2">
-        <input
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          placeholder="username"
-          className="flex-1 rounded-md border border-border-default bg-bg-base px-2.5 py-1.5 text-[12px] text-text-primary outline-none focus:border-accent"
-        />
-        <PasswordInput className="flex-1" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="password" />
-        <Button size="sm" variant="primary" icon={status === "saving" ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />} disabled={status === "saving"} onClick={handleSave}>
-          Save & test
-        </Button>
-        <Button size="sm" variant="ghost" icon={<X size={12} />} onClick={handleCancel}>
-          Cancel
-        </Button>
-      </div>
-      {status === "error" && <div className="mt-1.5 text-[11px] text-status-error">{error}</div>}
+    <div className="flex items-center gap-3 px-3 py-2.5 text-[13px]">
+      <KeyRound size={14} className="text-text-tertiary" />
+      <span className="flex-1 truncate text-text-primary">
+        {device.connection.username}@{device.connection.host}:{device.connection.port}
+      </span>
+      <Badge>{device.connection.private_key_path ? "SSH key" : "password (local storage)"}</Badge>
+      <Button size="sm" variant="ghost" icon={<Pencil size={12} />} onClick={() => setEditing(true)}>
+        Edit
+      </Button>
+      {editing && <AddDeviceModal device={device} onClose={() => setEditing(false)} />}
     </div>
   );
 }
@@ -146,10 +84,12 @@ export function CredentialsSecurityScreen() {
   const realDevices = useRealDevicesStore((s) => s.devices);
   const [auditLog, setAuditLog] = useState<DbAuditEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(true);
+  const [auditError, setAuditError] = useState("");
 
   useEffect(() => {
     listAuditLog()
       .then(setAuditLog)
+      .catch((e) => setAuditError(String(e)))
       .finally(() => setAuditLoading(false));
   }, []);
 
@@ -159,7 +99,7 @@ export function CredentialsSecurityScreen() {
         <ShieldAlert size={14} className="shrink-0" />
         Device passwords are saved in this app's own local storage, not the OS keychain — not every
         user has Keychain/Credential Manager set up reliably, so the app manages its own storage
-        instead. An OS-keychain-backed vault exists in the code (`core/vault.rs`) but isn't wired in.
+        instead.
       </div>
 
       <div className="rounded-md border border-status-online/30 bg-status-online/10 px-3 py-2 text-[11px] text-status-online flex items-center gap-2">
@@ -196,23 +136,13 @@ export function CredentialsSecurityScreen() {
       </Card>
 
       <Card>
-        <CardHeader title="Role model" subtitle="Defined for future team deployments — not enforced yet" action={<Users size={14} className="text-text-tertiary" />} />
-        <div className="divide-y divide-border-subtle">
-          {ROLES.map((r) => (
-            <div key={r.name} className="px-3 py-2.5 text-[13px]">
-              <span className="font-medium text-text-primary">{r.name}</span>
-              <span className="ml-2 text-text-tertiary">{r.desc}</span>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      <Card>
         <CardHeader title="Audit log" subtitle="Sensitive operations for this account" action={<ScrollText size={14} className="text-text-tertiary" />} />
         {auditLoading ? (
           <div className="flex items-center gap-2 px-3 py-4 text-[12px] text-text-tertiary">
             <Loader2 size={13} className="animate-spin" /> Loading…
           </div>
+        ) : auditError ? (
+          <div className="px-3 py-3 text-[12px] text-status-error">{auditError}</div>
         ) : auditLog.length === 0 ? (
           <EmptyState title="No sensitive operations recorded yet" />
         ) : (

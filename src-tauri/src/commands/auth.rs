@@ -1,7 +1,8 @@
 use tauri::State;
 
 use crate::core::{auth, biometric};
-use crate::state::AppSession;
+use crate::core::ssh_pool::SshPool;
+use crate::state::{AppSession, PtyInput, PtyRegistry, SerialInput, SerialRegistry};
 
 #[tauri::command]
 pub fn auth_account_exists() -> bool {
@@ -19,6 +20,7 @@ pub fn auth_create_account(
     username: String,
     password: String,
 ) -> Result<(), String> {
+    let username = username.trim().to_string();
     auth::create_account(&username, &password).map_err(|e| e.to_string())?;
     *session.0.lock().unwrap() = Some(username);
     Ok(())
@@ -30,6 +32,7 @@ pub fn auth_verify_password(
     username: String,
     password: String,
 ) -> Result<bool, String> {
+    let username = username.trim().to_string();
     let ok = auth::verify_password(&username, &password).map_err(|e| e.to_string())?;
     if ok {
         *session.0.lock().unwrap() = Some(username);
@@ -43,8 +46,21 @@ pub fn auth_current_user(session: State<'_, AppSession>) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn auth_logout(session: State<'_, AppSession>) {
+pub async fn auth_logout(
+    session: State<'_, AppSession>,
+    pool: State<'_, SshPool>,
+    ptys: State<'_, PtyRegistry>,
+    serials: State<'_, SerialRegistry>,
+) -> Result<(), String> {
     *session.0.lock().unwrap() = None;
+    for (_, handle) in ptys.0.lock().unwrap().drain() {
+        let _ = handle.input_tx.send(PtyInput::Close);
+    }
+    for (_, handle) in serials.0.lock().unwrap().drain() {
+        let _ = handle.input_tx.send(SerialInput::Close);
+    }
+    pool.clear().await;
+    Ok(())
 }
 
 #[tauri::command]

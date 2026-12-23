@@ -18,10 +18,11 @@ export function useIdleLock() {
     }
 
     reset();
-    ACTIVITY_EVENTS.forEach((e) => window.addEventListener(e, reset));
+    // Capture phase: xterm stops propagation of the keys it handles.
+    ACTIVITY_EVENTS.forEach((e) => window.addEventListener(e, reset, true));
     return () => {
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
-      ACTIVITY_EVENTS.forEach((e) => window.removeEventListener(e, reset));
+      ACTIVITY_EVENTS.forEach((e) => window.removeEventListener(e, reset, true));
     };
   }, [unlocked, autoLockMinutes, setUnlocked]);
 }

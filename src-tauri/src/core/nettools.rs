@@ -1,5 +1,6 @@
 use anyhow::{bail, Result};
 use serde::Serialize;
+use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -19,7 +20,13 @@ async fn run(program: &str, args: &[&str]) -> Result<CommandOutput> {
     // kill_on_drop ensures that if the timeout below fires and we abandon the
     // wait_with_output future, the child process is actually killed rather
     // than left running as an orphan.
-    let child = Command::new(program).args(args).kill_on_drop(true).spawn()?;
+    let child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
 
     let output = match tokio::time::timeout(TOOL_TIMEOUT, child.wait_with_output()).await {
         Ok(result) => result?,
@@ -33,9 +40,19 @@ async fn run(program: &str, args: &[&str]) -> Result<CommandOutput> {
     })
 }
 
+/// A target starting with "-" would be read by the tool as an option.
+fn checked(target: &str) -> Result<&str> {
+    let target = target.trim();
+    if target.is_empty() || target.starts_with('-') {
+        bail!("enter a host name or IP address");
+    }
+    Ok(target)
+}
+
 /// Local network utilities — these run on the machine NodeDeck is installed on,
 /// not over SSH to a managed device (see requirements section 3.7).
 pub async fn ping(target: &str) -> Result<CommandOutput> {
+    let target = checked(target)?;
     if cfg!(target_os = "windows") {
         run("ping", &["-n", "4", target]).await
     } else {
@@ -44,15 +61,13 @@ pub async fn ping(target: &str) -> Result<CommandOutput> {
 }
 
 pub async fn dns_lookup(target: &str) -> Result<CommandOutput> {
+    let target = checked(target)?;
     run("nslookup", &[target]).await
 }
 
 pub async fn arp_table() -> Result<CommandOutput> {
-    if cfg!(target_os = "windows") {
-        run("arp", &["-a"]).await
-    } else {
-        run("arp", &["-a"]).await
-    }
+    // -n: skip reverse DNS, which can stall past the tool timeout.
+    run("arp", &[if cfg!(target_os = "windows") { "-a" } else { "-an" }]).await
 }
 
 pub async fn port_check(target: &str, port: u16) -> Result<CommandOutput> {
@@ -81,6 +96,7 @@ pub async fn port_check(target: &str, port: u16) -> Result<CommandOutput> {
 }
 
 pub async fn traceroute(target: &str) -> Result<CommandOutput> {
+    let target = checked(target)?;
     if cfg!(target_os = "windows") {
         run("tracert", &[target]).await
     } else {

@@ -11,7 +11,7 @@ import { Sparkline } from "../../components/ui/Sparkline";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { DEVICE_TYPE_ICON } from "../../lib/deviceMeta";
 import { Button } from "../../components/ui/Button";
-import { listTasks } from "../../ipc/tasks";
+import { listTasks, onTaskUpdate } from "../../ipc/tasks";
 import type { TaskWithRuns } from "../../ipc/tasks";
 import { listAuditLog } from "../../ipc/groups";
 import type { DbAuditEntry } from "../../ipc/groups";
@@ -31,22 +31,29 @@ export function DashboardScreen() {
   const [realAudit, setRealAudit] = useState<DbAuditEntry[]>([]);
 
   useEffect(() => {
-    listTasks().then(setRealTasks).catch(() => {});
+    const loadTasks = () => listTasks().then(setRealTasks).catch(() => {});
+    loadTasks();
     listAuditLog().then(setRealAudit).catch(() => {});
+    const unlisten = onTaskUpdate(() => void loadTasks());
+    return () => {
+      unlisten.then((u) => u());
+    };
   }, []);
 
   const activeTaskCount = realTasks.filter((t) => t.runs.some((r) => r.status === "running" || r.status === "queued")).length;
 
   return (
     <div className="mx-auto max-w-6xl space-y-4 p-4">
-      <div className="grid grid-cols-4 gap-3">
+      <div className={showDemo ? "grid grid-cols-4 gap-3" : "grid grid-cols-3 gap-3"}>
         <StatTile label="Devices online" value={online} unit={`/ ${devices.length}`} icon={<Server size={14} />} />
-        <StatTile
-          label="Needs attention"
-          value={warning}
-          tone={warning > 0 ? "warning" : "neutral"}
-          icon={<ShieldAlert size={14} />}
-        />
+        {showDemo && (
+          <StatTile
+            label="Needs attention"
+            value={warning}
+            tone={warning > 0 ? "warning" : "neutral"}
+            icon={<ShieldAlert size={14} />}
+          />
+        )}
         <StatTile label="Offline" value={offline} icon={<Wifi size={14} />} />
         <StatTile label="Active tasks" value={activeTaskCount} icon={<Radar size={14} />} />
       </div>

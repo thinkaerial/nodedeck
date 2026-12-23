@@ -20,10 +20,14 @@ export function LogsScreen() {
   const [source, setSource] = useState("all");
   const [realLines, setRealLines] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+  const pollRef = useRef<() => void>(() => {});
+  // Last line on screen when "Clear" was pressed; only newer lines are shown.
+  const [clearedAt, setClearedAt] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!connection || !live) return;
+    if (!connection) return;
     let cancelled = false;
     async function poll() {
       try {
@@ -36,17 +40,26 @@ export function LogsScreen() {
         if (!cancelled) setError(String(e));
       }
     }
-    poll();
-    const interval = setInterval(poll, 6000);
+    pollRef.current = poll;
     return () => {
       cancelled = true;
-      clearInterval(interval);
     };
-  }, [connection, live]);
+  }, [connection]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
+    if (!connection || !live) return;
+    pollRef.current();
+    const interval = setInterval(() => pollRef.current(), 6000);
+    return () => clearInterval(interval);
+  }, [connection, live]);
+
+  // Follow new output only while the user is already at the bottom.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && followRef.current) el.scrollTop = el.scrollHeight;
   }, [realLines]);
+
+  const visibleLines = clearedAt === null ? realLines : realLines.slice(realLines.lastIndexOf(clearedAt) + 1);
 
   return (
     <div className="flex h-full flex-col">
@@ -63,24 +76,33 @@ export function LogsScreen() {
             <option value="telemetry-relay">telemetry-relay</option>
           </select>
         )}
-        {connection && <Badge variant="accent">live via SSH — journalctl</Badge>}
-        <Button size="sm" variant={live ? "primary" : "secondary"} icon={live ? <Pause size={12} /> : <Play size={12} />} onClick={() => setLive((v) => !v)}>
-          {live ? "Live" : "Paused"}
-        </Button>
         {connection && (
-          <Button size="sm" variant="ghost" icon={<RefreshCw size={12} />} onClick={() => setLive(true)}>
-            Refresh
-          </Button>
+          <>
+            <Badge variant="accent">live via SSH — journalctl</Badge>
+            <Button size="sm" variant={live ? "primary" : "secondary"} icon={live ? <Pause size={12} /> : <Play size={12} />} onClick={() => setLive((v) => !v)}>
+              {live ? "Live" : "Paused"}
+            </Button>
+            <Button size="sm" variant="ghost" icon={<RefreshCw size={12} />} onClick={() => pollRef.current()}>
+              Refresh
+            </Button>
+            <Button size="sm" variant="ghost" icon={<Trash2 size={12} />} onClick={() => setClearedAt(realLines[realLines.length - 1] ?? null)}>
+              Clear
+            </Button>
+          </>
         )}
-        <Button size="sm" variant="ghost" icon={<Trash2 size={12} />} onClick={() => setRealLines([])}>
-          Clear
-        </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto bg-[#0a0c11] p-3 font-mono text-[12px] leading-relaxed">
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+        className="min-h-0 flex-1 overflow-auto bg-[#0a0c11] p-3 font-mono text-[12px] leading-relaxed"
+      >
         {error && <div className="mb-2 text-status-error">{error}</div>}
         {connection
-          ? realLines.map((line, i) => (
+          ? visibleLines.map((line, i) => (
               <div key={i} className="whitespace-pre-wrap text-[#c9d1d9]">
                 {line}
               </div>
@@ -95,8 +117,7 @@ export function LogsScreen() {
                   <span className="text-[#c9d1d9]">{l.message}</span>
                 </div>
               ))}
-        {live && <span className="inline-block h-[13px] w-[6px] animate-pulse bg-[#c9d1d9] align-middle" />}
-        <div ref={bottomRef} />
+        {connection && live && <span className="inline-block h-[13px] w-[6px] animate-pulse bg-[#c9d1d9] align-middle" />}
       </div>
     </div>
   );

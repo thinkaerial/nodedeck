@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 use crate::core::serial::{self, SerialPortEntry};
+use crate::core::utf8::Utf8Stream;
 use crate::state::{SerialHandle, SerialInput, SerialRegistry};
 
 #[tauri::command]
@@ -89,15 +90,17 @@ pub fn serial_open(
 
     std::thread::spawn(move || {
         let mut buf = [0u8; 1024];
-        loop {
-            match input_rx.try_recv() {
+        let mut decoder = Utf8Stream::default();
+        'io: loop {
+            // Drain everything queued, so typing and pasting don't lag the read timeout.
+            loop { match input_rx.try_recv() {
                 Ok(SerialInput::Data(bytes)) => {
                     let _ = port.write_all(&bytes);
                 }
-                Ok(SerialInput::Close) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
+                Ok(SerialInput::Close) => break 'io,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'io,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            } }
 
             match port.read(&mut buf) {
                 Ok(0) => {}
@@ -106,7 +109,7 @@ pub fn serial_open(
                         "serial:data",
                         SerialDataPayload {
                             session_id: &sid,
-                            data: String::from_utf8_lossy(&buf[..n]).to_string(),
+                            data: decoder.push(&buf[..n]),
                         },
                     );
                 }

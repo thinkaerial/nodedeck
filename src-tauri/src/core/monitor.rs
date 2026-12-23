@@ -26,7 +26,12 @@ echo __UPTIME__; cat /proc/uptime;
 "#;
 
 pub async fn snapshot(pool: &SshPool, params: &ConnectionParams) -> Result<MonitorSnapshot> {
-    let result = ssh::exec_pooled(pool, params, PROBE_COMMAND).await?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        ssh::exec_pooled(pool, params, PROBE_COMMAND),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("monitor probe timed out"))??;
     Ok(parse(&result.stdout))
 }
 

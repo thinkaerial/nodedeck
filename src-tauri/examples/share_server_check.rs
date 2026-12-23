@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
 
     let record = sharing::create_share(
         &registry,
+        "example".to_string(),
         tmp.to_string_lossy().to_string(),
         Some("secret123".to_string()),
         Some(60),
@@ -41,11 +42,11 @@ async fn main() -> anyhow::Result<()> {
     println!("body: {body:?}");
     assert!(body.contains("hello from nodedeck"));
 
-    let shares = sharing::list_shares(&registry).await;
+    let shares = sharing::list_shares(&registry, "example").await;
     println!("download_count after 1 fetch = {}", shares[0].download_count);
     assert_eq!(shares[0].download_count, 1);
 
-    sharing::revoke_share(&registry, &record.id).await?;
+    sharing::revoke_share(&registry, "example", &record.id).await?;
     let after_revoke = client.get(format!("{base}?password=secret123")).send().await?;
     println!("after revoke -> {}", after_revoke.status());
     assert_eq!(after_revoke.status(), 410);

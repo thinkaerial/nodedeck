@@ -19,6 +19,11 @@ fn db_path() -> Result<PathBuf> {
             .join("nodedeck")
     };
     std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     Ok(dir.join("nodedeck.db"))
 }
 
@@ -194,7 +199,7 @@ pub fn list_devices(owner: &str) -> Result<Vec<DbDevice>> {
 pub fn upsert_device(owner: &str, device: &DbDevice) -> Result<()> {
     let conn = connect()?;
     let tags_json = serde_json::to_string(&device.tags)?;
-    conn.execute(
+    let changed = conn.execute(
         r#"
         INSERT INTO devices (id, owner, alias, device_type, ip, hostname, mac_vendor, group_id, tags, ssh_port, username, password, private_key_path, private_key_passphrase, created_at)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, strftime('%s','now'))
@@ -229,6 +234,41 @@ pub fn upsert_device(owner: &str, device: &DbDevice) -> Result<()> {
             device.private_key_path,
             device.private_key_passphrase,
         ],
+    )?;
+    // The id is global; the `owner` guard above turns a clash with another
+    // account's row into a no-op, which must not look like a successful save.
+    if changed == 0 {
+        anyhow::bail!("a device with this id belongs to another account");
+    }
+    Ok(())
+}
+
+/// True when `id` is already used by a different account.
+pub fn id_taken_by_other(owner: &str, id: &str) -> Result<bool> {
+    let conn = connect()?;
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE id = ?1 AND owner != ?2)",
+        rusqlite::params![id, owner],
+        |row| row.get(0),
+    )?)
+}
+
+pub fn delete_task(owner: &str, id: &str) -> Result<()> {
+    let conn = connect()?;
+    conn.execute(
+        "DELETE FROM task_runs WHERE task_id = ?1 AND task_id IN (SELECT id FROM tasks WHERE owner = ?2)",
+        rusqlite::params![id, owner],
+    )?;
+    conn.execute("DELETE FROM tasks WHERE id = ?1 AND owner = ?2", rusqlite::params![id, owner])?;
+    Ok(())
+}
+
+/// Runs left "running" by a quit or crash would otherwise never run again.
+pub fn fail_interrupted_runs() -> Result<()> {
+    let conn = connect()?;
+    conn.execute(
+        "UPDATE task_runs SET status = 'failed', result_summary = 'interrupted: NodeDeck was closed' WHERE status = 'running'",
+        [],
     )?;
     Ok(())
 }
@@ -504,6 +544,30 @@ mod tests {
             assert!(get_device("bob", "dev-1").unwrap().is_none());
             delete_device("bob", "dev-1").unwrap();
             assert_eq!(list_devices("alice").unwrap().len(), 1, "Bob's delete must not remove Alice's device");
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn saving_over_another_accounts_id_is_an_error() {
+        with_temp_config_dir(|| {
+            upsert_device("alice", &sample("dev-1")).unwrap();
+            assert!(upsert_device("bob", &sample("dev-1")).is_err());
+            assert!(id_taken_by_other("bob", "dev-1").unwrap());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn deleting_a_task_removes_only_the_owners_task() {
+        with_temp_config_dir(|| {
+            let task = DbTask { id: "t1".into(), name: "n".into(), task_type: "check_disk".into(), config_json: "{}".into(), destructive: false };
+            create_task("alice", &task, &["d1".to_string()]).unwrap();
+            delete_task("bob", "t1").unwrap();
+            assert_eq!(list_task_runs("t1").unwrap().len(), 1);
+            delete_task("alice", "t1").unwrap();
+            assert!(list_tasks("alice").unwrap().is_empty());
+            assert!(list_task_runs("t1").unwrap().is_empty());
         });
     }
 

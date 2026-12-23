@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Plus, RotateCcw, ListChecks, X, Loader2, Play } from "lucide-react";
+import { Plus, RotateCcw, ListChecks, X, Loader2, Play, Trash2 } from "lucide-react";
 import { Card, CardHeader } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ConfirmModal } from "../../components/ui/ConfirmModal";
 import { useRealDevicesStore } from "../../state/realDevices";
 import * as tasksApi from "../../ipc/tasks";
 import type { TaskType, TaskWithRuns, TaskRunStatus } from "../../ipc/tasks";
@@ -25,7 +26,10 @@ const TASK_TYPE_LABEL: Record<TaskType, string> = {
   upload_file: "Upload file",
 };
 
-function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+const SERVICE_NAME = /^[A-Za-z0-9_][A-Za-z0-9@_.:-]*$/;
+const LOCAL_PATH = /^(\/|~\/|[A-Za-z]:[\\/])/;
+
+function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: (taskId: string) => void }) {
   const devices = useRealDevicesStore((s) => s.devices);
   const [name, setName] = useState("");
   const [taskType, setTaskType] = useState<TaskType>("collect_diagnostics");
@@ -74,17 +78,27 @@ function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
         config(),
         Array.from(selectedDevices),
       );
-      await tasksApi.runTask(task.id);
-      onCreated();
+      onCreated(task.id);
       onClose();
     } catch (e) {
       setError(String(e));
-    } finally {
       setBusy(false);
     }
   }
 
-  const canSubmit = selectedDevices.size > 0 && (taskType !== "run_command" || command) && (taskType !== "restart_service" || service);
+  const needsPaths = taskType === "download_logs" || taskType === "upload_file";
+  const invalid =
+    taskType === "restart_service" && service && !SERVICE_NAME.test(service)
+      ? "Service names can only contain letters, digits and @ _ . : -"
+      : needsPaths && localPath && !LOCAL_PATH.test(localPath)
+        ? "Local path must be absolute or start with ~/"
+        : "";
+  const canSubmit =
+    selectedDevices.size > 0 &&
+    !invalid &&
+    (taskType !== "run_command" || command.trim()) &&
+    (taskType !== "restart_service" || service) &&
+    (!needsPaths || (remotePath.trim() && localPath.trim()));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
@@ -107,7 +121,10 @@ function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
 
           <label className="block">
             <span className="mb-1 block text-[11px] font-medium text-text-tertiary">Task type</span>
-            <select value={taskType} onChange={(e) => setTaskType(e.target.value as TaskType)} className={inputCls}>
+            <select value={taskType} onChange={(e) => {
+                setTaskType(e.target.value as TaskType);
+                setConfirming(false);
+              }} className={inputCls}>
               {(Object.keys(TASK_TYPE_LABEL) as TaskType[]).map((t) => (
                 <option key={t} value={t}>
                   {TASK_TYPE_LABEL[t]}
@@ -159,6 +176,7 @@ function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
           </div>
         </div>
 
+        {invalid && <div className="mt-2 text-[11px] text-status-error">{invalid}</div>}
         {error && <div className="mt-2 rounded-md border border-status-error/30 bg-status-error/10 px-2.5 py-1.5 text-[11px] text-status-error">{error}</div>}
 
         {destructive && !confirming ? (
@@ -200,15 +218,21 @@ export function TasksScreen() {
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
 
-  function refresh() {
-    setLoading(true);
-    tasksApi
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
+
+  function reload() {
+    return tasksApi
       .listTasks()
       .then(setTasks)
+      .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
   }
 
-  useEffect(refresh, []);
+  useEffect(() => {
+    void reload();
+  }, []);
 
   useEffect(() => {
     const unlisten = tasksApi.onTaskUpdate((taskId, runId, status) => {
@@ -219,16 +243,43 @@ export function TasksScreen() {
             : t,
         ),
       );
+      // The event carries no output; fetch it once a run finishes.
+      if (status === "success" || status === "failed") void reload();
     });
     return () => {
       unlisten.then((u) => u());
     };
   }, []);
 
-  async function handleRetry(taskId: string) {
-    await tasksApi.retryFailed(taskId);
-    await tasksApi.runTask(taskId);
-    refresh();
+  /** Runs without blocking the UI; progress arrives through `task:update`. */
+  async function run(taskId: string, retry: boolean) {
+    setError("");
+    setBusy((prev) => new Set(prev).add(taskId));
+    try {
+      if (retry) await tasksApi.retryFailed(taskId);
+      const running = tasksApi.runTask(taskId);
+      await reload();
+      await running;
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
+      await reload();
+    }
+  }
+
+  async function handleDelete(taskId: string) {
+    setError("");
+    try {
+      await tasksApi.deleteTask(taskId);
+    } catch (e) {
+      setError(String(e));
+    }
+    await reload();
   }
 
   return (
@@ -239,6 +290,8 @@ export function TasksScreen() {
           New task
         </Button>
       </div>
+
+      {error && <div className="text-[12px] text-status-error">{error}</div>}
 
       {loading ? (
         <div className="flex items-center gap-2 px-3 py-4 text-[12px] text-text-tertiary">
@@ -257,11 +310,27 @@ export function TasksScreen() {
               title={task.name}
               subtitle={`${TASK_TYPE_LABEL[task.task_type]}${task.destructive ? " · destructive" : ""}`}
               action={
-                runs.some((r) => r.status === "failed") ? (
-                  <Button size="sm" variant="ghost" icon={<RotateCcw size={12} />} onClick={() => handleRetry(task.id)}>
-                    Retry failed
-                  </Button>
-                ) : undefined
+                <div className="flex gap-1">
+                  {runs.some((r) => r.status === "failed") && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={busy.has(task.id) ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
+                      disabled={busy.has(task.id)}
+                      onClick={() => run(task.id, true)}
+                    >
+                      Retry failed
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Trash2 size={12} />}
+                    title="Delete task"
+                    disabled={busy.has(task.id)}
+                    onClick={() => setDeleting({ id: task.id, name: task.name })}
+                  />
+                </div>
               }
             />
             <div className="divide-y divide-border-subtle">
@@ -290,8 +359,18 @@ export function TasksScreen() {
       {showNew && (
         <NewTaskModal
           onClose={() => setShowNew(false)}
-          onCreated={refresh}
+          onCreated={(taskId) => void run(taskId, false)}
         />
+      )}
+      {deleting && (
+        <ConfirmModal
+          title={`Delete ${deleting.name}?`}
+          confirmLabel="Delete"
+          onClose={() => setDeleting(null)}
+          onConfirm={() => handleDelete(deleting.id)}
+        >
+          This removes the task and its results.
+        </ConfirmModal>
       )}
     </div>
   );

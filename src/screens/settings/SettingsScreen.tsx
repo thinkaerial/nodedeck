@@ -6,7 +6,7 @@ import { useThemeStore, type ThemeChoice } from "../../state/theme";
 import { useUIStore } from "../../state/store";
 import { useSessionStore } from "../../state/session";
 import * as auth from "../../ipc/auth";
-import { useRealDevicesStore } from "../../state/realDevices";
+import { endSession } from "../../lib/endSession";
 
 function Row({ label, desc, control }: { label: string; desc?: string; control: ReactNode }) {
   return (
@@ -20,22 +20,13 @@ function Row({ label, desc, control }: { label: string; desc?: string; control: 
   );
 }
 
-function Toggle({
-  checked,
-  defaultChecked,
-  onChange,
-}: {
-  checked?: boolean;
-  defaultChecked?: boolean;
-  onChange?: (checked: boolean) => void;
-}) {
+function Toggle({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <label className="relative inline-flex h-5 w-9 cursor-pointer items-center">
       <input
         type="checkbox"
         checked={checked}
-        defaultChecked={defaultChecked}
-        onChange={(e) => onChange?.(e.target.checked)}
+        onChange={(e) => onChange(e.target.checked)}
         className="peer sr-only"
       />
       <span className="absolute inset-0 rounded-full bg-bg-surface-2 border border-border-default peer-checked:bg-accent peer-checked:border-accent transition-colors" />
@@ -51,18 +42,11 @@ export function SettingsScreen() {
   const setShowDemoDevices = useUIStore((s) => s.setShowDemoDevices);
   const autoLockMinutes = useSessionStore((s) => s.autoLockMinutes);
   const setAutoLockMinutes = useSessionStore((s) => s.setAutoLockMinutes);
-  const setUnlocked = useSessionStore((s) => s.setUnlocked);
   const [username, setUsername] = useState<string | null>(null);
 
   useEffect(() => {
     auth.currentUser().then(setUsername).catch(() => {});
   }, []);
-
-  async function handleLogout() {
-    await auth.logout();
-    useRealDevicesStore.setState({ devices: [], loaded: false });
-    setUnlocked(false);
-  }
 
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4">
@@ -75,7 +59,7 @@ export function SettingsScreen() {
               <div className="flex items-center gap-2">
                 <UserCircle size={14} className="text-text-tertiary" />
                 <span className="text-text-primary">{username ?? "—"}</span>
-                <Button size="sm" variant="ghost" icon={<LogOut size={12} />} onClick={handleLogout}>
+                <Button size="sm" variant="ghost" icon={<LogOut size={12} />} onClick={() => void endSession()}>
                   Switch account
                 </Button>
               </div>
@@ -136,28 +120,6 @@ export function SettingsScreen() {
             desc="Mock devices used to preview the UI before real hardware is connected"
             control={<Toggle checked={showDemoDevices} onChange={setShowDemoDevices} />}
           />
-        </div>
-      </Card>
-
-      <Card>
-        <CardHeader title="Discovery & monitoring" subtitle="Resource budget controls" />
-        <div className="divide-y divide-border-subtle">
-          <Row label="Scheduled discovery" desc="Off by default — scans are user-triggered" control={<Toggle defaultChecked={false} />} />
-          <Row label="Active dashboard interval" desc="5–10s while a device view is open" control={<span className="text-text-tertiary">8s</span>} />
-          <Row label="Background inventory interval" desc="30–60s for devices not in view" control={<span className="text-text-tertiary">45s</span>} />
-          <Row label="Pause monitoring on battery" control={<Toggle defaultChecked />} />
-        </div>
-      </Card>
-
-      <Card>
-        <CardHeader title="Updates" />
-        <div className="divide-y divide-border-subtle">
-          <Row label="Channel" control={
-            <select className="rounded-md border border-border-default bg-bg-base px-2 py-1 text-[12px] outline-none">
-              <option>Stable</option>
-              <option>Beta</option>
-            </select>
-          } />
         </div>
       </Card>
     </div>

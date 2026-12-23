@@ -37,6 +37,7 @@ pub fn run() {
       commands::sharing::share_create,
       commands::sharing::share_list,
       commands::sharing::share_revoke,
+      commands::sharing::share_delete,
       commands::sharing::share_lan_base_url,
       commands::auth::auth_account_exists,
       commands::auth::auth_list_usernames,
@@ -70,10 +71,15 @@ pub fn run() {
       commands::tasks::task_list,
       commands::tasks::task_run,
       commands::tasks::task_retry_failed,
+      commands::tasks::task_delete,
       commands::mdns::mdns_browse,
       commands::wol::wol_send,
     ])
     .setup(move |app| {
+      if let Err(e) = core::db::fail_interrupted_runs() {
+        log::warn!("could not reset interrupted task runs: {e}");
+      }
+
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()

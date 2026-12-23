@@ -20,7 +20,7 @@ export function TopBar() {
         className="flex h-7 flex-1 max-w-md items-center gap-2 rounded-md border border-border-default bg-bg-base px-2.5 text-[12px] text-text-tertiary transition-colors hover:border-border-strong"
       >
         <Search size={13} />
-        <span>Search devices, run a command…</span>
+        <span>Search devices and screens…</span>
         <kbd className="ml-auto rounded border border-border-default bg-bg-surface-2 px-1 py-0.5 font-mono text-[10px] text-text-tertiary">
           ⌘K
         </kbd>
