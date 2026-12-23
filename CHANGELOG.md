@@ -1,6 +1,12 @@
 # nodedeck Changelog
 
-Last updated: 2026-12-23 13:29 IST
+Last updated: 2026-12-23 14:26 IST
+
+## 2026-12-23 14:26 IST: v0.2.0 released on GitHub
+
+- Published https://github.com/thinkaerial/nodedeck/releases/tag/v0.2.0 from commit 04863e2 (owner asked).
+- macOS .dmg built locally (ad-hoc signed, local paths stripped) because the CI macOS runner was never assigned (twice); Windows .exe/.msi from CI run 51281621949, which passed.
+- Not done before release: hands-on test with a real Pi, serial device or Touch ID. The released .dmg was not install-tested from a download.
 
 ## 2026-12-23 13:29 IST: v0.2.0, remaining features
 
