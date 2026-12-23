@@ -1,6 +1,16 @@
 # nodedeck Changelog
 
-Last updated: 2026-12-23 14:26 IST
+Last updated: 2026-12-23 21:47 IST
+
+## 2026-12-23 21:47 IST: cleanup
+
+- Moved the two pre-upgrade backup folders in the home folder to the Trash (owner asked). They contain plain-text device passwords until the Trash is emptied.
+
+2026-12-23 21:31 IST: macOS CI job rerun
+
+- CI run 51291985088: Windows passed; the macOS job was cancelled because GitHub assigned no runner (third time; annotation cites macOS arm64 capacity). No code was run on macOS in CI.
+- Reran the failed job. Result pending.
+- 2026-12-23 21:40 IST: rerun succeeded. CI run 51291985088 (commit 39072c0) is green on macOS and Windows.
 
 ## 2026-12-23 14:26 IST: v0.2.0 released on GitHub
 
