@@ -1,12 +1,18 @@
 # nodedeck Changelog
 
-Last updated: 2026-12-23 21:47 IST
+Last updated: 2026-12-24 00:50 IST
+
+## 2026-12-24 00:50 IST: Pi reachability check, changelog pushed
+
+- Checked the local network for the Pi on 2026-12-23: only the router accepted SSH. The real-device test is still not done.
+- Fixed a heading broken by the previous changelog edit.
+- Committed and pushed the changelog (owner asked); CI skipped as no code changed.
 
 ## 2026-12-23 21:47 IST: cleanup
 
 - Moved the two pre-upgrade backup folders in the home folder to the Trash (owner asked). They contain plain-text device passwords until the Trash is emptied.
 
-2026-12-23 21:31 IST: macOS CI job rerun
+## 2026-12-23 21:31 IST: macOS CI job rerun
 
 - CI run 51291985088: Windows passed; the macOS job was cancelled because GitHub assigned no runner (third time; annotation cites macOS arm64 capacity). No code was run on macOS in CI.
 - Reran the failed job. Result pending.
