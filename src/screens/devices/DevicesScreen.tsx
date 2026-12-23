@@ -128,7 +128,7 @@ export function DevicesScreen() {
 
   return (
     <div className="flex h-full">
-      <aside className="w-52 shrink-0 border-r border-border-subtle p-3">
+      <aside className="w-44 shrink-0 xl:w-52 border-r border-border-subtle p-3">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">Groups</span>
           <Button size="sm" variant="ghost" icon={<Plus size={13} />} onClick={() => setAddingGroup(true)} />
@@ -179,7 +179,7 @@ export function DevicesScreen() {
         {groupError && <div className="mt-2 text-[11px] text-status-error">{groupError}</div>}
       </aside>
 
-      <div className="flex-1 overflow-auto">
+      <div className="min-w-0 flex-1 overflow-auto">
         <div className="flex items-center justify-between border-b border-border-subtle px-4 py-2.5">
           <h1 className="text-[14px] font-semibold">Devices</h1>
           <div className="flex gap-1.5">
@@ -219,13 +219,13 @@ export function DevicesScreen() {
         <table className="w-full text-[13px]">
           <thead>
             <tr className="border-b border-border-subtle text-left text-[11px] uppercase tracking-wide text-text-tertiary">
-              <th className="px-4 py-2 font-medium">Device</th>
-              <th className="px-4 py-2 font-medium">Type</th>
-              <th className="px-4 py-2 font-medium">IP / Host</th>
-              <th className="px-4 py-2 font-medium">Status</th>
-              <th className="px-4 py-2 font-medium">Group</th>
-              <th className="px-4 py-2 font-medium">Tags</th>
-              <th className="px-4 py-2 font-medium">Last seen</th>
+              <th className="px-2 py-2 font-medium first:pl-4">Device</th>
+              <th className="hidden px-2 py-2 font-medium xl:table-cell">Type</th>
+              <th className="px-2 py-2 font-medium first:pl-4">IP / Host</th>
+              <th className="px-2 py-2 font-medium first:pl-4">Status</th>
+              <th className="px-2 py-2 font-medium first:pl-4">Group</th>
+              <th className="px-2 py-2 font-medium first:pl-4">Tags</th>
+              <th className="hidden px-2 py-2 font-medium xl:table-cell">Last seen</th>
             </tr>
           </thead>
           <tbody>
@@ -233,27 +233,30 @@ export function DevicesScreen() {
               const Icon = DEVICE_TYPE_ICON[d.deviceType];
               return (
                 <tr key={d.id} className="border-b border-border-subtle last:border-0 hover:bg-bg-hover">
-                  <td className="px-4 py-2.5">
+                  <td className="px-2 py-2.5 pl-4">
                     <Link to={`/devices/${d.id}`} className="flex items-center gap-2 font-medium text-text-primary">
-                      <Icon size={14} className="text-text-tertiary" />
-                      {d.alias}
+                      <Icon size={14} className="shrink-0 text-text-tertiary" />
+                      <span className="max-w-32 truncate xl:max-w-56" title={d.alias}>
+                        {d.alias}
+                      </span>
                       {"isReal" in d && <Badge variant="accent">live</Badge>}
                     </Link>
+                    <div className="pl-[22px] text-[11px] text-text-tertiary xl:hidden">{DEVICE_TYPE_LABEL[d.deviceType]}</div>
                   </td>
-                  <td className="px-4 py-2.5 text-text-secondary">{DEVICE_TYPE_LABEL[d.deviceType]}</td>
-                  <td className="px-4 py-2.5 font-mono text-[12px] text-text-secondary">{d.ip}</td>
-                  <td className="px-4 py-2.5">
+                  <td className="hidden px-2 py-2.5 text-text-secondary xl:table-cell">{DEVICE_TYPE_LABEL[d.deviceType]}</td>
+                  <td className="px-2 py-2.5 font-mono text-[12px] text-text-secondary">{d.ip}</td>
+                  <td className="px-2 py-2.5">
                     <span className="flex items-center gap-1.5">
                       <StatusDot status={d.status} />
                       {statusLabel(d.status)}
                     </span>
                   </td>
-                  <td className="px-4 py-2.5">
+                  <td className="px-2 py-2.5">
                     {realDevices.some((r) => r.id === d.id) ? (
                       <select
                         value={d.groupId}
                         onChange={(e) => updateDevice(d.id, { groupId: e.target.value }).catch(() => {})}
-                        className="rounded-md border border-border-default bg-bg-base px-2 py-1 text-[12px] text-text-primary outline-none"
+                        className="w-28 rounded-md border border-border-default bg-bg-base px-1 py-1 text-[12px] text-text-primary outline-none xl:w-44"
                       >
                         <option value={NO_GROUP}>No group</option>
                         {groups.map((g) => (
@@ -266,14 +269,14 @@ export function DevicesScreen() {
                       <span className="text-text-tertiary">—</span>
                     )}
                   </td>
-                  <td className="px-4 py-2.5">
-                    <div className="flex gap-1">
+                  <td className="px-2 py-2.5">
+                    <div className="flex flex-wrap gap-1">
                       {d.tags.map((t) => (
                         <Badge key={t}>{t}</Badge>
                       ))}
                     </div>
                   </td>
-                  <td className="px-4 py-2.5 text-text-tertiary">{d.lastSeen}</td>
+                  <td className="hidden px-2 py-2.5 text-text-tertiary xl:table-cell">{d.lastSeen}</td>
                 </tr>
               );
             })}

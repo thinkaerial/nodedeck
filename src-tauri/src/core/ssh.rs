@@ -23,6 +23,9 @@ pub struct ConnectionParams {
     pub private_key_path: Option<String>,
     #[serde(default)]
     pub private_key_passphrase: Option<String>,
+    /// Authenticate with the keys held by the running SSH agent.
+    #[serde(default)]
+    pub use_agent: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +90,33 @@ pub fn expand_tilde(path: &str) -> String {
     path.to_string()
 }
 
+/// Longer than a password: the agent may ask the user to approve the signature.
+const AGENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(unix)]
+async fn agent_auth(session: &mut client::Handle<HostKeyVerifyingHandler>, username: &str) -> Result<bool> {
+    let mut agent = russh::keys::agent::client::AgentClient::connect_env()
+        .await
+        .map_err(|e| anyhow::anyhow!("no SSH agent available: {e}"))?;
+    let keys = agent.request_identities().await?;
+    if keys.is_empty() {
+        bail!("the SSH agent holds no keys (add one with ssh-add)");
+    }
+    for key in keys {
+        let (returned, accepted) = session.authenticate_future(username, key, agent).await;
+        agent = returned;
+        if matches!(accepted, Ok(true)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(unix))]
+async fn agent_auth(_: &mut client::Handle<HostKeyVerifyingHandler>, _: &str) -> Result<bool> {
+    bail!("SSH agent authentication is not supported on this platform yet")
+}
+
 pub async fn connect(params: &ConnectionParams) -> Result<client::Handle<HostKeyVerifyingHandler>> {
     let config = Arc::new(client::Config {
         // Keepalives (not an inactivity timeout, which drops a quiet but healthy
@@ -138,7 +168,11 @@ pub async fn connect(params: &ConnectionParams) -> Result<client::Handle<HostKey
         );
     }
 
-    let authenticated = if let Some(key_path) = &params.private_key_path {
+    let authenticated = if params.use_agent {
+        tokio::time::timeout(AGENT_TIMEOUT, agent_auth(&mut session, &params.username))
+            .await
+            .map_err(|_| anyhow::anyhow!("authentication to {}:{} timed out", params.host, params.port))??
+    } else if let Some(key_path) = &params.private_key_path {
         let expanded_path = expand_tilde(key_path);
         let key_pair = russh::keys::load_secret_key(&expanded_path, params.private_key_passphrase.as_deref())
             .map_err(|e| anyhow::anyhow!("failed to load private key {expanded_path}: {e}"))?;

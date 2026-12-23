@@ -100,6 +100,37 @@ pub fn create_account(username: &str, password: &str) -> Result<()> {
     save_accounts(&accounts)
 }
 
+pub fn hash_password(password: &str) -> Result<String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Ok(Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?
+        .to_string())
+}
+
+pub fn hash_matches(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash)
+        .is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+}
+
+pub fn change_password(username: &str, current: &str, new: &str) -> Result<()> {
+    if !verify_password(username, current)? {
+        bail!("current password is incorrect");
+    }
+    if new.len() < 8 {
+        bail!("password must be at least 8 characters");
+    }
+    let mut accounts = load_accounts();
+    accounts.insert(username.to_string(), hash_password(new)?);
+    save_accounts(&accounts)
+}
+
+pub fn delete_account(username: &str) -> Result<()> {
+    let mut accounts = load_accounts();
+    accounts.remove(username);
+    save_accounts(&accounts)
+}
+
 pub fn verify_password(username: &str, password: &str) -> Result<bool> {
     let accounts = load_accounts();
     let Some(stored_hash) = accounts.get(username.trim()) else {
@@ -149,6 +180,20 @@ mod tests {
             assert!(verify_password("bob", "password456").unwrap());
             // Alice's password doesn't work for Bob's account.
             assert!(!verify_password("bob", "password123").unwrap());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn change_password_and_delete_account() {
+        with_temp_config_dir(|| {
+            create_account("alice", "password123").unwrap();
+            assert!(change_password("alice", "wrong-one", "newpassword1").is_err());
+            assert!(change_password("alice", "password123", "short").is_err());
+            change_password("alice", "password123", "newpassword1").unwrap();
+            assert!(verify_password("alice", "newpassword1").unwrap());
+            delete_account("alice").unwrap();
+            assert!(!account_exists());
         });
     }
 

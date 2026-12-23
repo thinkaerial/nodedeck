@@ -32,6 +32,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Frontend tests
+        run: npm test --if-present
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Rust tests
+        run: cargo test --lib --tests
+        working-directory: src-tauri
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:

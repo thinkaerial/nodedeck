@@ -11,8 +11,9 @@ export function uploadFile(
   localPath: string,
   remotePath: string,
   transferId: string,
+  resume: boolean,
 ): Promise<void> {
-  return invoke("sftp_upload", { params, localPath, remotePath, transferId });
+  return invoke("sftp_upload", { params, localPath, remotePath, transferId, resume });
 }
 
 export function downloadFile(
@@ -20,9 +21,12 @@ export function downloadFile(
   remotePath: string,
   localPath: string,
   transferId: string,
+  resume: boolean,
 ): Promise<void> {
-  return invoke("sftp_download", { params, remotePath, localPath, transferId });
+  return invoke("sftp_download", { params, remotePath, localPath, transferId, resume });
 }
+
+export const cancelTransfer = (transferId: string): Promise<void> => invoke("transfer_cancel", { transferId });
 
 export function onTransferProgress(
   cb: (transferId: string, sent: number, total: number) => void,

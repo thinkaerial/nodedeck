@@ -25,6 +25,7 @@ import { testConnection, execCommand } from "../../ipc/ssh";
 import { AddDeviceModal } from "../devices/AddDeviceModal";
 import { ConfirmModal } from "../ui/ConfirmModal";
 import { disposeDeviceTerminals } from "../../state/terminalSessions";
+import { useTransfersStore } from "../../state/transfers";
 
 const TABS = [
   { to: "", label: "Overview", icon: Activity, end: true },
@@ -154,6 +155,7 @@ function DeviceView({ deviceId }: { deviceId: string | undefined }) {
       return; // the store shows the error
     }
     disposeDeviceTerminals(realDevice.id);
+    useTransfersStore.getState().discardAll(realDevice.id);
     navigate("/devices");
   }
 
@@ -165,7 +167,7 @@ function DeviceView({ deviceId }: { deviceId: string | undefined }) {
             {toast}
           </div>
         )}
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-bg-surface-2">
               <Icon size={18} className="text-text-secondary" />
@@ -194,7 +196,7 @@ function DeviceView({ deviceId }: { deviceId: string | undefined }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex items-center gap-1.5">
             <Button
               size="sm"
               variant="secondary"
@@ -248,7 +250,7 @@ function DeviceView({ deviceId }: { deviceId: string | undefined }) {
           </div>
         </div>
 
-        <div className="mt-3 flex items-center gap-1">
+        <div className="mt-3 flex flex-wrap items-center gap-1">
           {TABS.map((tab) => (
             <NavLink
               key={tab.label}

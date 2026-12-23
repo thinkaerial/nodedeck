@@ -17,7 +17,8 @@ function sameConnection(a: ConnectionParams, b: ConnectionParams) {
     a.username === b.username &&
     a.password === b.password &&
     (a.private_key_path ?? null) === (b.private_key_path ?? null) &&
-    (a.private_key_passphrase ?? null) === (b.private_key_passphrase ?? null)
+    (a.private_key_passphrase ?? null) === (b.private_key_passphrase ?? null) &&
+    a.use_agent === b.use_agent
   );
 }
 
@@ -40,8 +41,8 @@ export function AddDeviceModal({
   const [host, setHost] = useState(device?.connection.host ?? initialHost ?? "");
   const [port, setPort] = useState(device?.connection.port ?? 22);
   const [username, setUsername] = useState(device?.connection.username ?? "");
-  const [authMethod, setAuthMethod] = useState<"password" | "key">(
-    device?.connection.private_key_path ? "key" : "password",
+  const [authMethod, setAuthMethod] = useState<"password" | "key" | "agent">(
+    device?.connection.use_agent ? "agent" : device?.connection.private_key_path ? "key" : "password",
   );
   const [password, setPassword] = useState(device?.connection.password ?? "");
   const [keyPath, setKeyPath] = useState(device?.connection.private_key_path ?? "~/.ssh/id_ed25519");
@@ -64,17 +65,13 @@ export function AddDeviceModal({
     setStatus("connecting");
     setError("");
     setCanSkipTest(false);
+    const base = { host: host.trim(), port, username: username.trim(), password: "", use_agent: false };
     const connection: ConnectionParams =
       authMethod === "key"
-        ? {
-            host: host.trim(),
-            port,
-            username: username.trim(),
-            password: "",
-            private_key_path: keyPath.trim(),
-            private_key_passphrase: keyPassphrase || null,
-          }
-        : { host: host.trim(), port, username: username.trim(), password };
+        ? { ...base, private_key_path: keyPath.trim(), private_key_passphrase: keyPassphrase || null }
+        : authMethod === "agent"
+          ? { ...base, use_agent: true }
+          : { ...base, password };
 
     const duplicate = useRealDevicesStore
       .getState()
@@ -139,7 +136,7 @@ export function AddDeviceModal({
 
   const validPort = Number.isInteger(port) && port > 0 && port <= 65535;
   const canSubmit =
-    host.trim() && username.trim() && validPort && (authMethod === "password" || keyPath.trim()) && status !== "connecting";
+    host.trim() && username.trim() && validPort && (authMethod !== "key" || keyPath.trim()) && status !== "connecting";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
@@ -200,7 +197,7 @@ export function AddDeviceModal({
           </Field>
 
           <div className="flex gap-1 rounded-md bg-bg-surface-2 p-0.5">
-            {(["password", "key"] as const).map((m) => (
+            {(["password", "key", "agent"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
@@ -210,12 +207,17 @@ export function AddDeviceModal({
                   authMethod === m ? "bg-bg-surface text-text-primary shadow-sm" : "text-text-tertiary hover:text-text-secondary",
                 )}
               >
-                {m === "password" ? "Password" : "SSH key"}
+                {m === "password" ? "Password" : m === "key" ? "SSH key" : "SSH agent"}
               </button>
             ))}
           </div>
 
-          {authMethod === "password" ? (
+          {authMethod === "agent" ? (
+            <p className="text-[11px] text-text-tertiary">
+              Signs in with a key already loaded in your SSH agent (check with <code className="font-mono">ssh-add -l</code>).
+              Nothing secret is stored.
+            </p>
+          ) : authMethod === "password" ? (
             <Field label="Password">
               <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} />
             </Field>

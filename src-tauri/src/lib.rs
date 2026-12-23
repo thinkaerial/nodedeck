@@ -4,16 +4,21 @@ mod state;
 
 use core::sharing;
 use core::ssh_pool::SshPool;
+use core::transfers::TransferRegistry;
 use state::{AppSession, PtyRegistry, SerialRegistry};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  let share_registry = sharing::new_registry();
+  let share_registry = match dirs::config_dir().map(|d| d.join("nodedeck")) {
+    Some(dir) if std::fs::create_dir_all(&dir).is_ok() => sharing::load_registry(dir.join("shares.json")),
+    _ => sharing::new_registry(),
+  };
 
   tauri::Builder::default()
     .manage(PtyRegistry::default())
     .manage(SerialRegistry::default())
     .manage(SshPool::default())
+    .manage(TransferRegistry::default())
     .manage(AppSession::default())
     .manage(share_registry.clone())
     .invoke_handler(tauri::generate_handler![
@@ -38,6 +43,7 @@ pub fn run() {
       commands::sharing::share_list,
       commands::sharing::share_revoke,
       commands::sharing::share_delete,
+      commands::sharing::share_create_from_device,
       commands::sharing::share_lan_base_url,
       commands::auth::auth_account_exists,
       commands::auth::auth_list_usernames,
@@ -45,15 +51,15 @@ pub fn run() {
       commands::auth::auth_verify_password,
       commands::auth::auth_current_user,
       commands::auth::auth_logout,
+      commands::auth::auth_change_password,
+      commands::auth::auth_delete_account,
       commands::auth::auth_biometric_available,
       commands::auth::auth_biometric_unlock,
       commands::known_hosts::known_hosts_get,
       commands::known_hosts::known_hosts_forget,
-      commands::vault::vault_set_password,
-      commands::vault::vault_get_password,
-      commands::vault::vault_delete_password,
       commands::sftp::sftp_upload,
       commands::sftp::sftp_download,
+      commands::sftp::transfer_cancel,
       commands::serial::serial_list_ports,
       commands::serial::serial_open,
       commands::serial::serial_write,
@@ -67,6 +73,7 @@ pub fn run() {
       commands::db::db_create_group,
       commands::db::db_delete_group,
       commands::db::db_list_audit_log,
+      commands::secrets::secrets_status,
       commands::tasks::task_create,
       commands::tasks::task_list,
       commands::tasks::task_run,

@@ -41,6 +41,8 @@ keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
 serialport = "4.9.0"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 mdns-sd = "0.21.0"
+aes-gcm = "0.10"
+base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-local-authentication = "0.3.2"

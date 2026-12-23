@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-create-from-device"
+description = "Enables the share_create_from_device command without any pre-configured scope."
+commands.allow = ["share_create_from_device"]
+
+[[permission]]
+identifier = "deny-share-create-from-device"
+description = "Denies the share_create_from_device command without any pre-configured scope."
+commands.deny = ["share_create_from_device"]

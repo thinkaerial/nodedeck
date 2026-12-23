@@ -14,6 +14,7 @@ export interface DbDevice {
   password: string;
   private_key_path: string | null;
   private_key_passphrase: string | null;
+  use_agent: boolean;
 }
 
 export const listDevices = (): Promise<DbDevice[]> => invoke("db_list_devices");

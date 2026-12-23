@@ -78,6 +78,8 @@ export interface ServiceRow {
   name: string;
   status: "active" | "inactive" | "failed";
   enabled: boolean;
+  /** systemd unit-file state (enabled, disabled, static, masked…), when known. */
+  boot?: string;
 }
 
 export interface LogLine {

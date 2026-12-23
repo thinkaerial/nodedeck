@@ -9,6 +9,7 @@ import { quickCommands } from "../../mocks/data";
 import { Badge } from "../../components/ui/Badge";
 import { getSnapshot } from "../../ipc/monitor";
 import { execCommand } from "../../ipc/ssh";
+import { authLabel } from "../../lib/authLabel";
 import type { MonitorSnapshot } from "../../ipc/types";
 
 export function DeviceOverviewScreen() {
@@ -133,7 +134,7 @@ export function DeviceOverviewScreen() {
         <div className="grid grid-cols-2 gap-x-6 gap-y-2 p-3 text-[13px]">
           <Row label="SSH port" value={String(connection?.port ?? device.sshPort)} />
           <Row label="Username" value={connection?.username ?? "—"} />
-          <Row label="Auth method" value={connection ? (connection.private_key_path ? "SSH key" : "Password") : "—"} />
+          <Row label="Auth method" value={connection ? authLabel(connection) : "—"} />
           <Row
             label="Tags"
             value={

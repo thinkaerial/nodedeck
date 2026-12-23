@@ -26,6 +26,7 @@ function toDbDevice(d: RealDevice): db.DbDevice {
     password: d.connection.password,
     private_key_path: d.connection.private_key_path ?? null,
     private_key_passphrase: d.connection.private_key_passphrase ?? null,
+    use_agent: d.connection.use_agent ?? false,
   };
 }
 
@@ -50,6 +51,7 @@ function fromDbDevice(row: db.DbDevice): RealDevice {
       password: row.password,
       private_key_path: row.private_key_path ?? undefined,
       private_key_passphrase: row.private_key_passphrase ?? undefined,
+      use_agent: row.use_agent,
     },
   };
 }
@@ -70,6 +72,8 @@ function readLegacyLocalStorage(): RealDevice[] {
 interface RealDevicesState {
   devices: RealDevice[];
   loaded: boolean;
+  /** Set when the list couldn't be read — `devices` being empty then means nothing. */
+  loadError: string | null;
   /** Last load/save/delete failure, shown app-wide until dismissed. */
   error: string | null;
   clearError: () => void;
@@ -92,9 +96,11 @@ interface RealDevicesState {
 export const useRealDevicesStore = create<RealDevicesState>((set, get) => ({
   devices: [],
   loaded: false,
+  loadError: null,
   error: null,
   clearError: () => set({ error: null }),
   loadFromDb: async () => {
+    set({ loadError: null });
     try {
       const rows = await db.listDevices();
       let devices = rows.map(fromDbDevice);
@@ -114,7 +120,9 @@ export const useRealDevicesStore = create<RealDevicesState>((set, get) => ({
       });
       set({ devices, loaded: true });
     } catch (e) {
-      set({ loaded: true, error: `Could not load devices: ${String(e)}` });
+      // A failed reload keeps the list already on screen and only reports it.
+      if (get().devices.length > 0) set({ loaded: true, error: `Could not reload devices: ${String(e)}` });
+      else set({ loaded: true, loadError: String(e) });
     }
   },
   addDevice: async (device) => {

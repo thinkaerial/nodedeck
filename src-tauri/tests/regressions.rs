@@ -78,6 +78,7 @@ fn params(s: &Sshd) -> ConnectionParams {
         password: String::new(),
         private_key_path: Some(s.dir.join("client_key").display().to_string()),
         private_key_passphrase: None,
+        use_agent: false,
     }
 }
 
@@ -170,5 +171,106 @@ async fn share_asks_for_password_keeps_filename_and_enforces_limit() {
     assert_eq!(ok.text().await.unwrap(), "hello");
 
     assert_eq!(client.get(format!("{url}?password=pw")).send().await.unwrap().status(), 410);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn cancelled_transfers_resume_where_they_stopped() {
+    use app_lib::core::sftp::TransferControl;
+    use std::sync::atomic::Ordering;
+    let server = start_sshd().await;
+    let pool = SshPool::default();
+    let p = params(&server);
+    let src = server.dir.join("big.bin");
+    let remote = server.dir.join("big.remote");
+    let back = server.dir.join("big.back");
+    let data: Vec<u8> = (0..900_000u32).map(|i| (i % 249) as u8).collect();
+    std::fs::write(&src, &data).unwrap();
+    let (src_s, remote_s, back_s) = (src.to_str().unwrap(), remote.to_str().unwrap(), back.to_str().unwrap());
+
+    for upload in [true, false] {
+        let run = |control: TransferControl, mut seen: Box<dyn FnMut(u64) + Send>| {
+            let (pool, p) = (&pool, &p);
+            async move {
+                if upload {
+                    sftp::upload_resumable(pool, p, src_s, remote_s, &control, move |n, _| seen(n)).await
+                } else {
+                    sftp::download_resumable(pool, p, remote_s, back_s, &control, move |n, _| seen(n)).await
+                }
+            }
+        };
+        let control = TransferControl::default();
+        let cancel = control.cancel.clone();
+        let stopped = run(control, Box::new(move |_| cancel.store(true, Ordering::Relaxed))).await;
+        assert_eq!(stopped.unwrap_err().to_string(), "transfer cancelled");
+
+        let first = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let seen = first.clone();
+        let resume = TransferControl { resume: true, ..Default::default() };
+        run(resume, Box::new(move |n| {
+            let _ = seen.compare_exchange(0, n, Ordering::Relaxed, Ordering::Relaxed);
+        }))
+        .await
+        .unwrap();
+        assert!(first.load(Ordering::Relaxed) > 128 * 1024, "resume started again from zero");
+    }
+    assert_eq!(std::fs::read(&back).unwrap(), data);
+}
+
+#[tokio::test]
+async fn logs_in_with_a_key_held_by_the_ssh_agent() {
+    let server = start_sshd().await;
+    // Unix socket paths are length-limited, so keep this one short.
+    let socket = PathBuf::from(format!("/tmp/nd-agent-{}", server.port));
+    let mut agent = Command::new("ssh-agent")
+        .args(["-D", "-a"])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..50 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let added = Command::new("ssh-add")
+        .arg(server.dir.join("client_key"))
+        .env("SSH_AUTH_SOCK", &socket)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(added.success());
+    std::env::set_var("SSH_AUTH_SOCK", &socket);
+
+    let mut p = params(&server);
+    p.private_key_path = None;
+    p.use_agent = true;
+    let connected = ssh::connect(&p).await;
+    let _ = agent.kill();
+    let _ = agent.wait();
+    let _ = std::fs::remove_file(&socket);
+    connected.unwrap();
+}
+
+#[tokio::test]
+async fn shares_survive_a_restart_without_storing_the_password() {
+    use app_lib::core::sharing;
+    let dir = std::env::temp_dir().join(format!("nodedeck_persist_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("f.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let store = dir.join("shares.json");
+
+    let first = sharing::load_registry(store.clone());
+    sharing::create_share(&first, "alice".into(), file.display().to_string(), Some("s3cret-pw".into()), None, None)
+        .await
+        .unwrap();
+    assert!(!std::fs::read_to_string(&store).unwrap().contains("s3cret-pw"));
+
+    let again = sharing::load_registry(store);
+    let shares = sharing::list_shares(&again, "alice").await;
+    assert_eq!(shares.len(), 1);
+    assert!(shares[0].password_protected && shares[0].source_path == file);
     std::fs::remove_dir_all(&dir).ok();
 }

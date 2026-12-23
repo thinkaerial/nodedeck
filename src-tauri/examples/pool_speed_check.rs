@@ -11,7 +11,7 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = std::env::var("NODEDECK_PORT").unwrap_or_else(|_| "22".into()).parse()?;
     let username = std::env::var("NODEDECK_USER").expect("set NODEDECK_USER");
     let password = std::env::var("NODEDECK_PASS").expect("set NODEDECK_PASS");
-    let params = ssh::ConnectionParams { host, port, username, password, private_key_path: None, private_key_passphrase: None };
+    let params = ssh::ConnectionParams { host, port, username, password, private_key_path: None, private_key_passphrase: None, use_agent: false };
 
     const N: usize = 5;
 

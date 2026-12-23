@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ConnectionParams } from "./types";
 
 export interface ShareRecord {
   id: string;
@@ -23,6 +24,19 @@ export interface CreateShareOptions {
 export const createShare = (opts: CreateShareOptions): Promise<ShareRecord> =>
   invoke("share_create", {
     sourcePath: opts.sourcePath,
+    password: opts.password || null,
+    expiresInSecs: opts.expiresInSecs ?? null,
+    downloadLimit: opts.downloadLimit ?? null,
+  });
+
+export const createShareFromDevice = (
+  params: ConnectionParams,
+  remotePath: string,
+  opts: Omit<CreateShareOptions, "sourcePath">,
+): Promise<ShareRecord> =>
+  invoke("share_create_from_device", {
+    params,
+    remotePath,
     password: opts.password || null,
     expiresInSecs: opts.expiresInSecs ?? null,
     downloadLimit: opts.downloadLimit ?? null,

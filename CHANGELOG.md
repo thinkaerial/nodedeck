@@ -1,6 +1,25 @@
 # nodedeck Changelog
 
-Last updated: 2026-12-23 13:09 IST
+Last updated: 2026-12-23 13:29 IST
+
+## 2026-12-23 13:29 IST: v0.2.0, remaining features
+
+### Added
+- Device passwords and key passphrases encrypted (AES-256-GCM, one master key in the OS keychain); existing rows migrate on first load. Plain-text fallback when no keychain exists. Export files remain plain text.
+- Change password, delete account. Shares persist across restarts (share passwords now stored as Argon2 hashes). Share a file that lives on a device.
+- Pause/resume/retry transfers, drag and drop between Files panes. SSH agent authentication (macOS/Linux). Task targeting by group or tag. Service enabled-at-boot state. Check for updates.
+- Frontend tests (Vitest); frontend and Rust tests in CI.
+
+### Changed / Removed
+- Layout fits the 1024x680 minimum window. `npm audit fix` cleared 4 findings. Unused plaintext keychain commands removed. Native drag-drop disabled so HTML5 drag and drop works.
+
+### Tests
+- Rust 36 unit + 9 integration (sshd, ssh-agent, resume, persisted shares), frontend 21: all passed. Build and lint clean; 4 clippy style warnings.
+- Installed app launches. Main process about 113 MB and 0.1% CPU idle over 90 s (WebKit helpers about 50 MB more).
+- The app exited once during a resource sample, no crash report, cause unknown; relaunched and stayed up.
+
+### Open
+- Not verified by hand: native UI, keychain prompt, drag and drop, Touch ID, serial, real Pi. Windows only via CI. Needs owner: code-signing certificates, relay for sharing outside the LAN, GitHub release.
 
 ## 2026-12-23 13:09 IST: v0.2.0, bug-fix and completion pass, installed on the owner's Mac
 

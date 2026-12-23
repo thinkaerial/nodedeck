@@ -10,8 +10,7 @@ import { cn } from "../../lib/cn";
 import { useDeviceConnection } from "../../lib/useDevice";
 import { execCommand } from "../../ipc/ssh";
 import type { ProcessRow, ServiceRow } from "../../mocks/types";
-
-const SERVICE_NAME = /^[A-Za-z0-9_][A-Za-z0-9@_.:-]*\.service$/;
+import { PROCESS_COMMAND, SERVICE_COMMAND, SERVICE_NAME, parsePs, parseServices } from "../../lib/remoteParsers";
 
 type ServiceAction = "start" | "restart" | "stop";
 
@@ -20,38 +19,6 @@ interface PendingAction {
   title: string;
   confirmLabel: string;
   command: string;
-}
-
-/** Parses `ps -eo pid=,pcpu=,rss=,user=,comm=`; comm is last as it may contain spaces. */
-function parsePs(raw: string): ProcessRow[] {
-  return raw
-    .trim()
-    .split("\n")
-    .map((line) => {
-      const [pid, cpu, rss, user, ...name] = line.trim().split(/\s+/);
-      return {
-        pid: Number(pid) || 0,
-        name: name.join(" ") || "?",
-        cpuPct: Number(cpu) || 0,
-        ramMb: Math.round((Number(rss) || 0) / 1024),
-        user: user ?? "?",
-      };
-    })
-    .filter((p) => p.pid > 0);
-}
-
-function parseServices(raw: string): ServiceRow[] {
-  return raw
-    .trim()
-    .split("\n")
-    .map((line) => {
-      const cols = line.trim().split(/\s+/);
-      const name = cols[0] ?? "";
-      const sub = cols[3] ?? "";
-      const status: ServiceRow["status"] = sub === "running" ? "active" : sub === "failed" ? "failed" : "inactive";
-      return { name, status, enabled: true };
-    })
-    .filter((s) => s.name.endsWith(".service"));
 }
 
 export function ProcessesServicesScreen() {
@@ -71,10 +38,7 @@ export function ProcessesServicesScreen() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    const command =
-      tab === "processes"
-        ? "ps -eo pid=,pcpu=,rss=,user=,comm= --sort=-pcpu | head -100"
-        : "systemctl list-units --type=service --all --no-pager --no-legend --plain";
+    const command = tab === "processes" ? PROCESS_COMMAND : SERVICE_COMMAND;
     execCommand(connection, command)
       .then((res) => {
         if (cancelled) return;
@@ -210,7 +174,7 @@ export function ProcessesServicesScreen() {
         </Card>
       ) : (
         <Card>
-          <CardHeader title="systemd services" subtitle={connection ? "systemctl list-units --type=service" : undefined} />
+          <CardHeader title="systemd services" subtitle={connection ? "Running state, and whether each unit starts at boot" : undefined} />
           {loading && (
             <div className="flex items-center gap-2 px-3 py-3 text-[12px] text-text-tertiary">
               <Loader2 size={13} className="animate-spin" /> Querying systemd over SSH…
@@ -228,7 +192,11 @@ export function ProcessesServicesScreen() {
                   <Badge variant={s.status === "active" ? "success" : s.status === "failed" ? "error" : "neutral"}>
                     {s.status}
                   </Badge>
-                  {!s.enabled && <Badge>disabled</Badge>}
+                  {(s.boot ?? (s.enabled ? undefined : "disabled")) && (
+                    <span title="At boot">
+                      <Badge variant={s.boot === "enabled" ? "accent" : "neutral"}>{s.boot ?? "disabled"}</Badge>
+                    </span>
+                  )}
                   <div className="flex gap-1">
                     <Button size="sm" variant="ghost" icon={<Play size={12} />} title="Start" disabled={actionsDisabled || s.status === "active" || !SERVICE_NAME.test(s.name)} onClick={() => confirmService("start", s.name)} />
                     <Button size="sm" variant="ghost" icon={<RotateCw size={12} />} title="Restart" disabled={actionsDisabled || !SERVICE_NAME.test(s.name)} onClick={() => confirmService("restart", s.name)} />

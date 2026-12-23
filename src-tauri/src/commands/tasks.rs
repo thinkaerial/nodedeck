@@ -63,6 +63,7 @@ fn connection_params_for(device: &db::DbDevice) -> ConnectionParams {
         password: device.password.clone(),
         private_key_path: device.private_key_path.clone(),
         private_key_passphrase: device.private_key_passphrase.clone(),
+        use_agent: device.use_agent,
     }
 }
 

@@ -41,11 +41,11 @@ The network scanner, SSH terminal, and SFTP file transfer aren't drone-specific 
 - **Multi-user accounts** — separate local accounts, each with its own fully isolated device list and history
 - **SSH host-key verification** (trust-on-first-use, like OpenSSH), and Touch ID unlock on macOS
 
-Everything is local — no server, no account, no sync. Device credentials and inventory live in an embedded SQLite database in your OS's app-data directory; nothing leaves your machine except the SSH/SFTP traffic you initiate to your own devices.
+Everything is local — no server, no account, no sync. Device inventory lives in an embedded SQLite database in your OS's app-data directory, with passwords encrypted using a key from your system keychain; nothing leaves your machine except the SSH/SFTP traffic you initiate to your own devices.
 
 ## Status
 
-This is an early-stage project, actively being built out. Not everything is finished or hardened yet — known gaps include device credentials not yet living in the OS keychain, Windows being largely untested, no code signing yet, and no automated frontend test suite. Contributions and bug reports very welcome.
+This is an early-stage project, actively being built out. Not everything is finished or hardened yet — known gaps include Windows being largely untested by hand, no code signing yet, and share links working only on your local network. Contributions and bug reports very welcome.
 
 ## Getting started
 

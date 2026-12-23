@@ -7,6 +7,8 @@ import { useUIStore } from "../../state/store";
 import { useSessionStore } from "../../state/session";
 import * as auth from "../../ipc/auth";
 import { endSession } from "../../lib/endSession";
+import { AccountSecurity } from "./AccountSecurity";
+import { UpdatesCard } from "./UpdatesCard";
 
 function Row({ label, desc, control }: { label: string; desc?: string; control: ReactNode }) {
   return (
@@ -65,6 +67,7 @@ export function SettingsScreen() {
               </div>
             }
           />
+          <AccountSecurity username={username} />
         </div>
       </Card>
 
@@ -122,6 +125,8 @@ export function SettingsScreen() {
           />
         </div>
       </Card>
+
+      <UpdatesCard />
     </div>
   );
 }

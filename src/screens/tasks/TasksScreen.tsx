@@ -6,6 +6,7 @@ import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ConfirmModal } from "../../components/ui/ConfirmModal";
 import { useRealDevicesStore } from "../../state/realDevices";
+import { listGroups, type DbGroup } from "../../ipc/groups";
 import * as tasksApi from "../../ipc/tasks";
 import type { TaskType, TaskWithRuns, TaskRunStatus } from "../../ipc/tasks";
 
@@ -41,6 +42,22 @@ function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [groups, setGroups] = useState<DbGroup[]>([]);
+
+  useEffect(() => {
+    listGroups().then(setGroups).catch(() => {});
+  }, []);
+
+  const tags = [...new Set(devices.flatMap((d) => d.tags))].sort();
+
+  /** Replaces the selection with every device in a group, or carrying a tag. */
+  function selectBy(value: string) {
+    const [kind, key] = [value.slice(0, value.indexOf(":")), value.slice(value.indexOf(":") + 1)];
+    const matches = devices.filter(
+      (d) => kind === "all" || (kind === "group" && d.groupId === key) || (kind === "tag" && d.tags.includes(key)),
+    );
+    setSelectedDevices(new Set(matches.map((d) => d.id)));
+  }
 
   const destructive = taskType === "restart_service" || taskType === "run_command";
 
@@ -103,7 +120,7 @@ function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
       <div
-        className="w-full max-w-md rounded-lg border border-border-default bg-bg-overlay p-4 shadow-[var(--shadow-2)]"
+        className="max-h-[90vh] w-full max-w-md overflow-auto rounded-lg border border-border-default bg-bg-overlay p-4 shadow-[var(--shadow-2)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-3 flex items-center justify-between">
@@ -163,6 +180,26 @@ function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
             {devices.length === 0 ? (
               <div className="text-[12px] text-text-tertiary">No real devices added yet.</div>
             ) : (
+              <>
+              <select
+                aria-label="Select devices by group or tag"
+                value=""
+                onChange={(e) => e.target.value && selectBy(e.target.value)}
+                className={`${inputCls} mb-1.5`}
+              >
+                <option value="">Select by group or tag…</option>
+                <option value="all:">All devices</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={`group:${g.id}`}>
+                    Group: {g.name}
+                  </option>
+                ))}
+                {tags.map((t) => (
+                  <option key={t} value={`tag:${t}`}>
+                    Tag: {t}
+                  </option>
+                ))}
+              </select>
               <div className="max-h-32 space-y-1 overflow-auto rounded-md border border-border-default p-1.5">
                 {devices.map((d) => (
                   <label key={d.id} className="flex items-center gap-2 rounded px-1.5 py-1 text-[12px] hover:bg-bg-hover">
@@ -172,6 +209,7 @@ function NewTaskModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
                   </label>
                 ))}
               </div>
+              </>
             )}
           </div>
         </div>

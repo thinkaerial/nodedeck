@@ -7,6 +7,8 @@ import { AddDeviceModal } from "../../components/devices/AddDeviceModal";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useRealDevicesStore, type RealDevice } from "../../state/realDevices";
 import { getKnownHostKey, forgetKnownHostKey } from "../../ipc/knownHosts";
+import { secretsStatus, type SecretsStatus } from "../../ipc/secrets";
+import { authLabel } from "../../lib/authLabel";
 import { listAuditLog } from "../../ipc/groups";
 import type { DbAuditEntry } from "../../ipc/groups";
 
@@ -18,7 +20,7 @@ function CredentialRow({ device }: { device: RealDevice }) {
       <span className="flex-1 truncate text-text-primary">
         {device.connection.username}@{device.connection.host}:{device.connection.port}
       </span>
-      <Badge>{device.connection.private_key_path ? "SSH key" : "password (local storage)"}</Badge>
+      <Badge>{authLabel(device.connection)}</Badge>
       <Button size="sm" variant="ghost" icon={<Pencil size={12} />} onClick={() => setEditing(true)}>
         Edit
       </Button>
@@ -76,6 +78,36 @@ function HostKeyRow({ device }: { device: RealDevice }) {
   );
 }
 
+/** How saved passwords and passphrases are stored, as reported by the backend. */
+function StorageBanner() {
+  const [status, setStatus] = useState<SecretsStatus | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    secretsStatus().then(setStatus).catch((e) => setError(String(e)));
+  }, []);
+
+  const ok = status?.encrypted === true;
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-md border px-3 py-2 text-[11px] ${
+        ok
+          ? "border-status-online/30 bg-status-online/10 text-status-online"
+          : "border-status-warning/30 bg-status-warning/10 text-status-warning"
+      }`}
+    >
+      {ok ? <ShieldCheck size={14} className="shrink-0" /> : <ShieldAlert size={14} className="shrink-0" />}
+      <span>
+        {error
+          ? `Couldn't check how passwords are stored: ${error}`
+          : status
+            ? `${status.encrypted ? "Saved passwords are encrypted." : "Saved passwords are not encrypted."} ${status.detail}`
+            : "Checking how passwords are stored…"}
+      </span>
+    </div>
+  );
+}
+
 function formatAuditTime(at: number) {
   return new Date(at * 1000).toLocaleString();
 }
@@ -95,12 +127,7 @@ export function CredentialsSecurityScreen() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-4">
-      <div className="rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-[11px] text-status-warning flex items-center gap-2">
-        <ShieldAlert size={14} className="shrink-0" />
-        Device passwords are saved in this app's own local storage, not the OS keychain — not every
-        user has Keychain/Credential Manager set up reliably, so the app manages its own storage
-        instead.
-      </div>
+      <StorageBanner />
 
       <div className="rounded-md border border-status-online/30 bg-status-online/10 px-3 py-2 text-[11px] text-status-online flex items-center gap-2">
         <ShieldCheck size={14} className="shrink-0" />
@@ -110,7 +137,7 @@ export function CredentialsSecurityScreen() {
       </div>
 
       <Card>
-        <CardHeader title="Devices with saved credentials" subtitle="Stored in this app's local storage. Edit updates and re-tests the connection." />
+        <CardHeader title="Devices with saved credentials" subtitle="Edit updates and re-tests the connection." />
         {realDevices.length === 0 ? (
           <EmptyState icon={<KeyRound size={18} />} title="No devices connected yet" />
         ) : (

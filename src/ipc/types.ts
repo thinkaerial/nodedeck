@@ -7,6 +7,8 @@ export interface ConnectionParams {
   /** Path to an OpenSSH-format private key (id_rsa, id_ed25519, …). When set, authenticates with this instead of password. */
   private_key_path?: string | null;
   private_key_passphrase?: string | null;
+  /** Authenticate through the running SSH agent; password and key are ignored. */
+  use_agent: boolean;
 }
 
 export interface TestConnectionResult {

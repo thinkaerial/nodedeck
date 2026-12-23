@@ -89,14 +89,16 @@ async fn serve_share(
         if record.download_limit.is_some_and(|limit| record.download_count >= limit) {
             return (StatusCode::GONE, "download limit reached").into_response();
         }
-        if let Some(expected) = &record.password {
-            if supplied.as_deref() != Some(expected.as_str()) {
+        if let Some(hash) = &record.password_hash {
+            if !supplied.as_deref().is_some_and(|p| super::auth::hash_matches(hash, p)) {
                 return password_page(supplied.is_some());
             }
         }
         record.download_count += 1;
         record.access_log.push(ShareAccessEntry { at: now() });
-        (record.source_path.clone(), record.file_name.clone())
+        let found = (record.source_path.clone(), record.file_name.clone());
+        guard.save();
+        found
     };
 
     // ServeFile only answers GET/HEAD; a password POST is served as a GET.
@@ -116,9 +118,13 @@ async fn serve_share(
         if let Ok(value) = HeaderValue::from_str(&disposition(&file_name)) {
             response.headers_mut().insert(header::CONTENT_DISPOSITION, value);
         }
-    } else if let Some(record) = registry.lock().await.get_mut(&token) {
-        record.download_count = record.download_count.saturating_sub(1);
-        record.access_log.pop();
+    } else {
+        let mut guard = registry.lock().await;
+        if let Some(record) = guard.get_mut(&token) {
+            record.download_count = record.download_count.saturating_sub(1);
+            record.access_log.pop();
+        }
+        guard.save();
     }
 
     response

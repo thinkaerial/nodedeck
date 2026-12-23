@@ -8,12 +8,14 @@ export function ConfirmModal({
   confirmLabel,
   onConfirm,
   onClose,
+  disabled,
 }: {
   title: string;
   children: ReactNode;
   confirmLabel: string;
   onConfirm: () => void;
   onClose: () => void;
+  disabled?: boolean;
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={onClose}>
@@ -30,6 +32,7 @@ export function ConfirmModal({
           <Button
             variant="danger"
             size="sm"
+            disabled={disabled}
             onClick={() => {
               onClose();
               onConfirm();

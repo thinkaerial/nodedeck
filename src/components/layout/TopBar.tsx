@@ -1,5 +1,6 @@
 import { Menu, Search, Wifi } from "lucide-react";
 import { useUIStore } from "../../state/store";
+import { useRealDevicesStore } from "../../state/realDevices";
 import { useAllDevices } from "../../lib/useAllDevices";
 import { Button } from "../ui/Button";
 
@@ -8,6 +9,7 @@ export function TopBar() {
   const setCommandPaletteOpen = useUIStore((s) => s.setCommandPaletteOpen);
   const devices = useAllDevices();
   const online = devices.filter((d) => d.status === "online").length;
+  const unavailable = useRealDevicesStore((s) => s.loadError !== null);
 
   return (
     <header className="flex h-11 shrink-0 items-center gap-3 border-b border-border-subtle bg-bg-surface px-3">
@@ -29,7 +31,7 @@ export function TopBar() {
       <div className="ml-auto flex items-center gap-2 text-[11px] text-text-tertiary">
         <Wifi size={13} className={online > 0 ? "text-status-online" : "text-text-tertiary"} />
         <span>
-          {devices.length} device{devices.length === 1 ? "" : "s"} · {online} online
+          {unavailable ? "devices unavailable" : `${devices.length} device${devices.length === 1 ? "" : "s"} · ${online} online`}
         </span>
       </div>
     </header>

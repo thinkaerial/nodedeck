@@ -1,6 +1,7 @@
 use tauri::State;
 
-use crate::core::{auth, biometric};
+use crate::core::sharing::{self, ShareRegistry};
+use crate::core::{auth, biometric, db};
 use crate::core::ssh_pool::SshPool;
 use crate::state::{AppSession, PtyInput, PtyRegistry, SerialInput, SerialRegistry};
 
@@ -85,4 +86,35 @@ pub async fn auth_biometric_unlock(
     } else {
         Ok(false)
     }
+}
+
+#[tauri::command]
+pub fn auth_change_password(
+    session: State<'_, AppSession>,
+    current_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    let user = session.current_user()?;
+    auth::change_password(&user, &current_password, &new_password).map_err(|e| e.to_string())?;
+    db::log_audit(&user, &user, "password_changed", None);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn auth_delete_account(
+    session: State<'_, AppSession>,
+    pool: State<'_, SshPool>,
+    ptys: State<'_, PtyRegistry>,
+    serials: State<'_, SerialRegistry>,
+    shares: State<'_, ShareRegistry>,
+    password: String,
+) -> Result<(), String> {
+    let user = session.current_user()?;
+    if !auth::verify_password(&user, &password).map_err(|e| e.to_string())? {
+        return Err("password is incorrect".to_string());
+    }
+    sharing::delete_owner(&shares, &user).await;
+    db::delete_owner_data(&user).map_err(|e| e.to_string())?;
+    auth::delete_account(&user).map_err(|e| e.to_string())?;
+    auth_logout(session, pool, ptys, serials).await
 }

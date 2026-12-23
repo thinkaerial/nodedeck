@@ -96,6 +96,14 @@ fn connect() -> Result<Connection> {
     // Phase 2: add `owner` to any table that predates it, and hand
     // pre-existing rows to the sole account if there's exactly one.
     migrate_add_owner_columns(&conn)?;
+    let has_agent_column = conn
+        .prepare("PRAGMA table_info(devices)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|name| name == "use_agent");
+    if !has_agent_column {
+        conn.execute("ALTER TABLE devices ADD COLUMN use_agent INTEGER NOT NULL DEFAULT 0", [])?;
+    }
 
     // Phase 3: now that every table definitely has `owner`, index it.
     conn.execute_batch(
@@ -164,6 +172,8 @@ pub struct DbDevice {
     pub password: String,
     pub private_key_path: Option<String>,
     pub private_key_passphrase: Option<String>,
+    #[serde(default)]
+    pub use_agent: bool,
 }
 
 fn device_from_row(row: &rusqlite::Row) -> rusqlite::Result<DbDevice> {
@@ -182,10 +192,11 @@ fn device_from_row(row: &rusqlite::Row) -> rusqlite::Result<DbDevice> {
         password: row.get(10)?,
         private_key_path: row.get(11)?,
         private_key_passphrase: row.get(12)?,
+        use_agent: row.get(13)?,
     })
 }
 
-const DEVICE_COLUMNS: &str = "id, alias, device_type, ip, hostname, mac_vendor, group_id, tags, ssh_port, username, password, private_key_path, private_key_passphrase";
+const DEVICE_COLUMNS: &str = "id, alias, device_type, ip, hostname, mac_vendor, group_id, tags, ssh_port, username, password, private_key_path, private_key_passphrase, use_agent";
 
 pub fn list_devices(owner: &str) -> Result<Vec<DbDevice>> {
     let conn = connect()?;
@@ -193,16 +204,86 @@ pub fn list_devices(owner: &str) -> Result<Vec<DbDevice>> {
         "SELECT {DEVICE_COLUMNS} FROM devices WHERE owner = ?1 ORDER BY created_at"
     ))?;
     let rows = stmt.query_map([owner], device_from_row)?;
-    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    let mut devices = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    reveal(&conn, &mut devices)?;
+    Ok(devices)
+}
+
+/// Decrypts stored secrets and encrypts any still in plain text. With no usable
+/// keychain, plain values are returned as they are; encrypted ones are an error
+/// rather than being shown (and then saved back) as blank.
+fn reveal(conn: &Connection, devices: &mut [DbDevice]) -> Result<()> {
+    let has_secrets = devices
+        .iter()
+        .any(|d| !d.password.is_empty() || d.private_key_passphrase.as_deref().is_some_and(|p| !p.is_empty()));
+    if !has_secrets {
+        return Ok(());
+    }
+    let key = match super::secrets::master_key() {
+        Ok(key) => key,
+        Err(e) => {
+            let locked = devices.iter().any(|d| {
+                super::secrets::is_encrypted(&d.password)
+                    || d.private_key_passphrase.as_deref().is_some_and(super::secrets::is_encrypted)
+            });
+            return if locked { Err(e) } else { Ok(()) };
+        }
+    };
+    let mut migrated = false;
+    for device in devices {
+        let plain_password = !device.password.is_empty() && !super::secrets::is_encrypted(&device.password);
+        let plain_passphrase = device
+            .private_key_passphrase
+            .as_deref()
+            .is_some_and(|p| !p.is_empty() && !super::secrets::is_encrypted(p));
+        if plain_password {
+            conn.execute(
+                "UPDATE devices SET password = ?1 WHERE id = ?2",
+                rusqlite::params![super::secrets::encrypt(&key, &device.password)?, device.id],
+            )?;
+        }
+        if plain_passphrase {
+            let sealed = super::secrets::encrypt(&key, device.private_key_passphrase.as_deref().unwrap_or_default())?;
+            conn.execute(
+                "UPDATE devices SET private_key_passphrase = ?1 WHERE id = ?2",
+                rusqlite::params![sealed, device.id],
+            )?;
+        }
+        migrated |= plain_password || plain_passphrase;
+        device.password = super::secrets::decrypt(&key, &device.password);
+        device.private_key_passphrase = device
+            .private_key_passphrase
+            .as_deref()
+            .map(|p| super::secrets::decrypt(&key, p));
+    }
+    // Scrub the old plain text out of the file's free pages.
+    if migrated {
+        conn.execute_batch("VACUUM")?;
+    }
+    Ok(())
+}
+
+/// Encrypts a secret for storage when a keychain is available.
+fn seal(value: &str) -> Result<String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    match super::secrets::master_key() {
+        Ok(key) => super::secrets::encrypt(&key, value),
+        Err(_) => Ok(value.to_string()),
+    }
 }
 
 pub fn upsert_device(owner: &str, device: &DbDevice) -> Result<()> {
     let conn = connect()?;
     let tags_json = serde_json::to_string(&device.tags)?;
+    let password = seal(&device.password)?;
+    let passphrase = device.private_key_passphrase.as_deref().map(seal).transpose()?;
     let changed = conn.execute(
         r#"
-        INSERT INTO devices (id, owner, alias, device_type, ip, hostname, mac_vendor, group_id, tags, ssh_port, username, password, private_key_path, private_key_passphrase, created_at)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, strftime('%s','now'))
+        INSERT INTO devices (id, owner, alias, device_type, ip, hostname, mac_vendor, group_id, tags, ssh_port, username, password, private_key_path, private_key_passphrase, created_at, use_agent)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, strftime('%s','now'), ?15)
         ON CONFLICT(id) DO UPDATE SET
             alias = excluded.alias,
             device_type = excluded.device_type,
@@ -215,7 +296,8 @@ pub fn upsert_device(owner: &str, device: &DbDevice) -> Result<()> {
             username = excluded.username,
             password = excluded.password,
             private_key_path = excluded.private_key_path,
-            private_key_passphrase = excluded.private_key_passphrase
+            private_key_passphrase = excluded.private_key_passphrase,
+            use_agent = excluded.use_agent
         WHERE devices.owner = ?2
         "#,
         rusqlite::params![
@@ -230,9 +312,10 @@ pub fn upsert_device(owner: &str, device: &DbDevice) -> Result<()> {
             tags_json,
             device.ssh_port,
             device.username,
-            device.password,
+            password,
             device.private_key_path,
-            device.private_key_passphrase,
+            passphrase,
+            device.use_agent,
         ],
     )?;
     // The id is global; the `owner` guard above turns a clash with another
@@ -263,6 +346,17 @@ pub fn delete_task(owner: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn delete_owner_data(owner: &str) -> Result<()> {
+    let mut conn = connect()?;
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM task_runs WHERE task_id IN (SELECT id FROM tasks WHERE owner = ?1)", [owner])?;
+    for table in ["devices", "tasks", "groups", "audit_log"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE owner = ?1"), [owner])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Runs left "running" by a quit or crash would otherwise never run again.
 pub fn fail_interrupted_runs() -> Result<()> {
     let conn = connect()?;
@@ -284,8 +378,15 @@ pub fn get_device(owner: &str, id: &str) -> Result<Option<DbDevice>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {DEVICE_COLUMNS} FROM devices WHERE id = ?1 AND owner = ?2"
     ))?;
-    let mut rows = stmt.query_map(rusqlite::params![id, owner], device_from_row)?;
-    Ok(rows.next().transpose()?)
+    let mut found = stmt
+        .query_map(rusqlite::params![id, owner], device_from_row)?
+        .next()
+        .transpose()?;
+    drop(stmt);
+    if let Some(device) = found.as_mut() {
+        reveal(&conn, std::slice::from_mut(device))?;
+    }
+    Ok(found)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -494,6 +595,7 @@ mod tests {
             password: "secret".to_string(),
             private_key_path: None,
             private_key_passphrase: None,
+            use_agent: false,
         }
     }
 
@@ -568,6 +670,36 @@ mod tests {
             delete_task("alice", "t1").unwrap();
             assert!(list_tasks("alice").unwrap().is_empty());
             assert!(list_task_runs("t1").unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn secrets_are_encrypted_in_the_file_and_legacy_rows_migrate() {
+        with_temp_config_dir(|| {
+            upsert_device("alice", &sample("dev-1")).unwrap();
+            let raw = || -> String {
+                let conn = Connection::open(db_path().unwrap()).unwrap();
+                conn.query_row("SELECT password FROM devices", [], |r| r.get(0)).unwrap()
+            };
+            assert!(crate::core::secrets::is_encrypted(&raw()));
+            assert_eq!(list_devices("alice").unwrap()[0].password, "secret");
+
+            Connection::open(db_path().unwrap()).unwrap().execute("UPDATE devices SET password = 'old-plain'", []).unwrap();
+            assert_eq!(list_devices("alice").unwrap()[0].password, "old-plain");
+            assert!(crate::core::secrets::is_encrypted(&raw()));
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn deleting_an_account_removes_only_its_data() {
+        with_temp_config_dir(|| {
+            upsert_device("alice", &sample("dev-1")).unwrap();
+            upsert_device("bob", &sample("dev-2")).unwrap();
+            delete_owner_data("alice").unwrap();
+            assert!(list_devices("alice").unwrap().is_empty());
+            assert_eq!(list_devices("bob").unwrap().len(), 1);
         });
     }
 

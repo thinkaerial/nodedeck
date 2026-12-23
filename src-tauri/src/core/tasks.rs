@@ -125,8 +125,9 @@ mod tests {
 
     #[test]
     fn download_paths_are_unique_per_device() {
-        assert_eq!(per_device_path("/tmp/a.log", "drone 1"), "/tmp/a-drone_1.log");
-        assert_eq!(per_device_path("~/logs", "x/y"), "~/logs-x_y");
+        let expect = |name: &str| std::path::Path::new("/tmp").join(name).to_string_lossy().into_owned();
+        assert_eq!(per_device_path("/tmp/a.log", "drone 1"), expect("a-drone_1.log"));
+        assert_eq!(per_device_path("/tmp/logs", "x/y"), expect("logs-x_y"));
     }
 
     #[test]

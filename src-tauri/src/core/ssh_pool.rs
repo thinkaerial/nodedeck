@@ -18,7 +18,7 @@ pub struct SshPool(Arc<Mutex<HashMap<String, Arc<Mutex<Handle>>>>>);
 fn pool_key(params: &ConnectionParams) -> String {
     use std::hash::{Hash, Hasher};
     let mut secret = std::collections::hash_map::DefaultHasher::new();
-    (&params.password, &params.private_key_path, &params.private_key_passphrase).hash(&mut secret);
+    (&params.password, &params.private_key_path, &params.private_key_passphrase, params.use_agent).hash(&mut secret);
     format!("{}@{}:{}#{:x}", params.username, params.host, params.port, secret.finish())
 }
 

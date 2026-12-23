@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
-import { Folder, File as FileIcon, ChevronRight, CornerLeftUp, Home, Upload, Download, Loader2, X } from "lucide-react";
+import { useEffect, useState, type DragEvent } from "react";
+import { Link } from "react-router-dom";
+import { Folder, File as FileIcon, ChevronRight, CornerLeftUp, Home, Upload, Download, Loader2, X, Pause, Play, Share2 } from "lucide-react";
 import { useDevice, useDeviceConnection } from "../../lib/useDevice";
 import { Button } from "../../components/ui/Button";
 import { listDir as sftpListDir } from "../../ipc/sftp";
 import { execCommand } from "../../ipc/ssh";
 import { ConfirmModal } from "../../components/ui/ConfirmModal";
+import { CreateShareModal } from "../../components/shares/CreateShareModal";
+import { joinPath, parentPath, crumbs } from "../../lib/paths";
 import { useTransfersStore, type Transfer } from "../../state/transfers";
 import * as localfs from "../../ipc/localfs";
 import type { SftpEntry } from "../../ipc/types";
@@ -24,29 +27,13 @@ interface Row {
   size: string;
 }
 
-function joinPath(dir: string, name: string) {
-  if (dir === ".") return name;
-  return /[\\/]$/.test(dir) ? `${dir}${name}` : `${dir}/${name}`;
-}
+type Side = "local" | "remote";
 
-function parentPath(path: string) {
-  if (path === "/") return "/";
-  // Only reached if the remote home directory couldn't be resolved.
-  if (path === "." || /^\.\.(\/\.\.)*$/.test(path)) return path === "." ? ".." : `${path}/..`;
-  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  if (cut < 0) return ".";
-  return cut === 0 ? "/" : path.slice(0, cut);
-}
-
-/** Clickable path segments, root first. */
-function crumbs(path: string) {
-  const absolute = path.startsWith("/");
-  const parts = path.split("/").filter(Boolean);
-  const list = parts.map((label, i) => ({ label, path: (absolute ? "/" : "") + parts.slice(0, i + 1).join("/") }));
-  return absolute ? [{ label: "/", path: "/" }, ...list] : list;
-}
+const DRAG_TYPE = "application/x-nodedeck-file";
 
 function Pane({
+  side,
+  onDropFile,
   title,
   path,
   rows,
@@ -58,6 +45,9 @@ function Pane({
   onNavigate,
   onHome,
 }: {
+  side: Side;
+  /** A file dragged over from the other pane. */
+  onDropFile: (name: string) => void;
   title: string;
   path: string;
   rows: Row[];
@@ -69,10 +59,33 @@ function Pane({
   onNavigate: (path: string) => void;
   onHome: () => void;
 }) {
+  const [dragOver, setDragOver] = useState(false);
+  const acceptsDrag = (e: DragEvent) => e.dataTransfer.types.includes(DRAG_TYPE);
+
+  function handleDrop(e: DragEvent) {
+    setDragOver(false);
+    if (!acceptsDrag(e)) return;
+    e.preventDefault();
+    const dragged: { side: Side; name: string } = JSON.parse(e.dataTransfer.getData(DRAG_TYPE));
+    if (dragged.side !== side) onDropFile(dragged.name);
+  }
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      data-testid={`pane-${side}`}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col ${dragOver ? "bg-accent-soft" : ""}`}
+      onDragOver={(e) => {
+        if (!acceptsDrag(e)) return;
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+      }}
+      onDrop={handleDrop}
+    >
       <div className="flex items-center gap-2 border-b border-border-subtle bg-bg-surface px-3 py-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">{title}</span>
+        <span className="max-w-[40%] shrink-0 truncate text-[11px] font-semibold uppercase tracking-wide text-text-tertiary">{title}</span>
         <div className="ml-auto flex min-w-0 items-center gap-1 font-mono text-[11px] text-text-tertiary">
           <button onClick={() => onNavigate(parentPath(path))} title="Up one folder" className="shrink-0 hover:text-text-primary">
             <CornerLeftUp size={12} />
@@ -106,6 +119,11 @@ function Pane({
           rows.map((r) => (
             <div
               key={r.name}
+              draggable={r.type === "file"}
+              onDragStart={(e) => {
+                e.dataTransfer.setData(DRAG_TYPE, JSON.stringify({ side, name: r.name }));
+                e.dataTransfer.effectAllowed = "copy";
+              }}
               onClick={() => onSelect(r.name, r.type)}
               onDoubleClick={() => r.type === "dir" && onEnterDir?.(r.name)}
               className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-[13px] hover:bg-bg-hover ${
@@ -160,12 +178,16 @@ export function FilesScreen() {
   const [error, setError] = useState<string | null>(null);
   const [selectedRemote, setSelectedRemote] = useState<{ name: string; type: "dir" | "file" } | null>(null);
   const [overwrite, setOverwrite] = useState<{ name: string; run: () => void } | null>(null);
+  const [sharePath, setSharePath] = useState<string | null>(null);
+  const [shared, setShared] = useState(false);
 
   const allTransfers = useTransfersStore((s) => s.transfers);
   const transfers = allTransfers.filter((t) => t.deviceId === device.id);
   const completed = useTransfersStore((s) => s.completed[device.id] ?? 0);
   const startTransfer = useTransfersStore((s) => s.start);
-  const dismissTransfer = useTransfersStore((s) => s.dismiss);
+  const pauseTransfer = useTransfersStore((s) => s.pause);
+  const resumeTransfer = useTransfersStore((s) => s.resume);
+  const discardTransfer = useTransfersStore((s) => s.discard);
 
   useEffect(() => {
     if (localPath !== null) return;
@@ -234,8 +256,12 @@ export function FilesScreen() {
     };
   }, [connection, remotePath, completed]);
 
-  function transfer(dir: "up" | "down", name: string, targetExists: boolean) {
-    if (!connection || localPath === null) return;
+  // A listing that is loading or failed can't say whether a file would be overwritten.
+  const canUpload = !!connection && !loading && !error;
+  const canDownload = !!connection && !localLoading && !localError;
+
+  function transfer(dir: "up" | "down", name: string) {
+    if (!connection || localPath === null || !(dir === "up" ? canUpload : canDownload)) return;
     const args = {
       deviceId: device.id,
       connection,
@@ -245,18 +271,17 @@ export function FilesScreen() {
       remotePath: joinPath(remotePath, name),
     };
     const run = () => void startTransfer(args);
-    if (targetExists) setOverwrite({ name, run });
+    const target: { name: string }[] = dir === "up" ? remoteEntries : localEntries;
+    if (target.some((e) => e.name === name)) setOverwrite({ name, run });
     else run();
   }
 
   function handleUpload() {
-    if (selectedLocal?.type !== "file") return;
-    transfer("up", selectedLocal.name, remoteEntries.some((e) => e.name === selectedLocal.name));
+    if (selectedLocal?.type === "file") transfer("up", selectedLocal.name);
   }
 
   function handleDownload() {
-    if (selectedRemote?.type !== "file") return;
-    transfer("down", selectedRemote.name, localEntries.some((e) => e.name === selectedRemote.name));
+    if (selectedRemote?.type === "file") transfer("down", selectedRemote.name);
   }
 
   const localRows: Row[] = localEntries.map((e) => ({
@@ -274,8 +299,10 @@ export function FilesScreen() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex min-h-0 flex-[3]">
-        <div className="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-border-subtle">
           <Pane
+            side="local"
+            onDropFile={(name) => transfer("down", name)}
             title="Local"
             path={localPath ?? "…"}
             rows={localRows}
@@ -288,9 +315,11 @@ export function FilesScreen() {
             onHome={() => localfs.homeDir().then((h) => h && setLocalPath(h))}
           />
         </div>
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {connection ? (
             <Pane
+              side="remote"
+              onDropFile={(name) => transfer("up", name)}
               title={device.alias}
               path={remotePath}
               rows={remoteRows}
@@ -320,7 +349,7 @@ export function FilesScreen() {
               size="sm"
               variant="ghost"
               icon={<Upload size={12} />}
-              disabled={!connection || selectedLocal?.type !== "file"}
+              disabled={!canUpload || selectedLocal?.type !== "file"}
               title={selectedLocal?.type !== "file" ? "Select a local file first" : `Upload ${selectedLocal.name}`}
               onClick={handleUpload}
             >
@@ -330,26 +359,60 @@ export function FilesScreen() {
               size="sm"
               variant="ghost"
               icon={<Download size={12} />}
-              disabled={!connection || selectedRemote?.type !== "file"}
+              disabled={!canDownload || selectedRemote?.type !== "file"}
               title={selectedRemote?.type !== "file" ? "Select a remote file first" : `Download ${selectedRemote.name}`}
               onClick={handleDownload}
             >
               Download{selectedRemote?.type === "file" ? ` "${selectedRemote.name}"` : ""}
             </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Share2 size={12} />}
+              disabled={!connection || selectedRemote?.type !== "file"}
+              title={selectedRemote?.type !== "file" ? "Select a remote file first" : `Share ${selectedRemote.name}`}
+              onClick={() => {
+                if (selectedRemote) setSharePath(joinPath(remotePath, selectedRemote.name));
+                setShared(false);
+              }}
+            >
+              Share
+            </Button>
           </div>
         </div>
+        {shared && (
+          <div className="mb-1.5 text-[11px] text-status-online">
+            Share link created —{" "}
+            <Link to="/shares" className="underline">
+              open Shares
+            </Link>
+          </div>
+        )}
         {transfers.length === 0 ? (
           <div className="text-[11px] text-text-tertiary">
-            Click a file in either pane to select it, then Upload or Download. Folders open on double-click.
+            Drag a file to the other pane, or select it and use Upload or Download. Folders open on double-click.
           </div>
         ) : (
           <div className="space-y-1.5">
             {transfers.map((t) => (
-              <TransferRow key={t.id} transfer={t} onDismiss={() => dismissTransfer(t.id)} />
+              <TransferRow
+                key={t.id}
+                transfer={t}
+                onPause={() => void pauseTransfer(t.id)}
+                onResume={() => void resumeTransfer(t.id, connection)}
+                onDiscard={() => discardTransfer(t.id)}
+              />
             ))}
           </div>
         )}
       </div>
+      {sharePath !== null && connection && (
+        <CreateShareModal
+          device={{ connection, remotePath: sharePath, label: `${device.alias}: ${sharePath}` }}
+          onClose={() => setSharePath(null)}
+          onCreated={() => setShared(true)}
+        />
+      )}
       {overwrite && (
         <ConfirmModal
           title={`Overwrite ${overwrite.name}?`}
@@ -364,8 +427,20 @@ export function FilesScreen() {
   );
 }
 
-function TransferRow({ transfer, onDismiss }: { transfer: Transfer; onDismiss: () => void }) {
-  const pct = transfer.total > 0 ? Math.round((transfer.sent / transfer.total) * 100) : transfer.status === "done" ? 100 : 0;
+function TransferRow({
+  transfer,
+  onPause,
+  onResume,
+  onDiscard,
+}: {
+  transfer: Transfer;
+  onPause: () => void;
+  onResume: () => void;
+  onDiscard: () => void;
+}) {
+  const { status } = transfer;
+  const pct = transfer.total > 0 ? Math.round((transfer.sent / transfer.total) * 100) : status === "done" ? 100 : 0;
+  const iconButton = "shrink-0 text-text-tertiary hover:text-text-primary disabled:opacity-40";
   return (
     <div className="flex items-center gap-2 text-[12px]">
       {transfer.dir === "up" ? (
@@ -376,19 +451,27 @@ function TransferRow({ transfer, onDismiss }: { transfer: Transfer; onDismiss: (
       <span className="w-40 shrink-0 truncate text-text-primary">{transfer.name}</span>
       <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-bg-surface-2">
         <div
-          className={`h-full rounded-full ${transfer.status === "error" ? "bg-status-error" : "bg-accent"}`}
+          className={`h-full rounded-full ${status === "error" ? "bg-status-error" : "bg-accent"}`}
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="w-10 shrink-0 text-right font-mono text-[11px] text-text-tertiary">
-        {transfer.status === "error" ? "err" : `${pct}%`}
+      <span className="w-14 shrink-0 text-right font-mono text-[11px] text-text-tertiary">
+        {status === "error" ? "err" : status === "paused" ? `II ${pct}%` : `${pct}%`}
       </span>
-      {transfer.status !== "running" && (
-        <button onClick={onDismiss} className="shrink-0 text-text-tertiary hover:text-text-primary">
-          <X size={12} />
+      {status === "running" && (
+        <button onClick={onPause} disabled={transfer.pausing} title="Pause" className={iconButton}>
+          <Pause size={12} />
         </button>
       )}
-      {transfer.status === "error" && (
+      {(status === "paused" || status === "error") && (
+        <button onClick={onResume} title={status === "error" ? "Retry" : "Resume"} className={iconButton}>
+          <Play size={12} />
+        </button>
+      )}
+      <button onClick={onDiscard} title={status === "done" ? "Dismiss" : "Discard"} className={iconButton}>
+        <X size={12} />
+      </button>
+      {status === "error" && (
         <span className="w-40 shrink-0 truncate text-[11px] text-status-error" title={transfer.error}>
           {transfer.error}
         </span>
